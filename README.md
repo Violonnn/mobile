@@ -15,6 +15,17 @@ In a needs assessment conducted in Barangays Tungkil and Manduang, 22 out of 30 
 
 DisasterLink was developed through consultations with local disaster management personnel, municipal command personnel, and barangay officials.
 
+First-time setup
+Install Latest Node
+npm run setup
+npm start
+
+Troubleshooting
+Run the health check at any time:
+
+npm run doctor
+If setup fails, fix the first error printed by npm ci. Do not copy node_modules between computers and do not commit it. Prefer cloning outside OneDrive to avoid file-locking and partial-sync issues.
+
 The application has undergone simulated user acceptance testing with 18 participants, identifying opportunities to improve usability before operational deployment.
 Technology Stack
 Category	Technologies
