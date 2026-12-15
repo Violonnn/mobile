@@ -1,7 +1,7 @@
 DisasterLink
 Unified Disaster Reporting and Response Coordination
 
-<ads>
+https://github.com/user-attachments/assets/1ba7f998-271d-4c71-be50-8eb6bcda05cc
 
 DisasterLink is a mobile application developed for Minglanilla, Cebu, that connects residents and local authorities through a single platform for reporting incidents, coordinating responses, and following official updates.
 How It Works
@@ -25,6 +25,11 @@ Run the health check at any time:
 
 npm run doctor
 If setup fails, fix the first error printed by npm ci. Do not copy node_modules between computers and do not commit it. Prefer cloning outside OneDrive to avoid file-locking and partial-sync issues.
+
+https://github.com/user-attachments/assets/ff525270-5b6e-41b0-b4dd-8173010eed9d
+
+
+
 
 The application has undergone simulated user acceptance testing with 18 participants, identifying opportunities to improve usability before operational deployment.
 Technology Stack
