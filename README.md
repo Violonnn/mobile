@@ -34,3 +34,7 @@ Backend	Supabase, Edge Functions
 Database	PostgreSQL
 Mapping	OpenStreetMap
 Continuous Integration	GitHub Actions
+
+## Current Status
+
+DisasterLink is under active development. A separate development branch is being used to improve scalability, maintainability, code readability, security, accessibility, and data integrity.
