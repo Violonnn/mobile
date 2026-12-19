@@ -6,7 +6,7 @@ import ts from 'typescript';
 
 import type ReviewDecisionPanel from '../components/official/ReviewDecisionPanel';
 import type ReportPublicationFields from '../components/official/ReportPublicationFields';
-import { colors, fonts, radius, spacing } from '../styles/theme.ts';
+import { colors, fonts, fontSizes, radius, spacing } from '../styles/theme.ts';
 
 type PanelProps = Parameters<typeof ReviewDecisionPanel>[0];
 type PreviewNode = { type: unknown; props: Record<string, unknown> };
@@ -63,6 +63,8 @@ function loadReviewPanel(options: { firstLoadFails?: boolean } = {}) {
   };
   const dependencies: Record<string, unknown> = {
     react,
+    '@expo/vector-icons': { Ionicons: 'Ionicons' },
+    '../../styles/theme': { colors },
     'react-native': {
       Text: 'Text', View: 'View', TouchableOpacity: 'TouchableOpacity', Pressable: 'Pressable',
       Alert: { alert: (title: string, _message: string, buttons: { text: string; onPress?: () => void }[]) => dialogs.push({ title, buttons }) },
@@ -221,7 +223,7 @@ test('a failed photo preview stays mounted for retry while public approval is di
     react,
     'react-native': { Alert: { alert() {} }, Pressable: 'Pressable', Text: 'Text', View: 'View' },
     '@expo/vector-icons': { Ionicons: 'Ionicons' },
-    '../../styles/theme': { colors, fonts, radius, spacing },
+    '../../styles/theme': { colors, fonts, fontSizes, radius, spacing },
     '../../styles/screens/official.styles': { officialStyles: {} },
     '../../styles/components/reportOperations.styles': { reportOperationsStyles: {} },
     './WorkflowForm': { WorkflowNote: 'WorkflowNote' },

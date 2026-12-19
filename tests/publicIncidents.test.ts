@@ -246,6 +246,10 @@ test('public map buffers early iOS data and draws status pins without private pi
       if (method === 'getZoom') return () => 13;
       if (method === 'clearLayers') return () => { drawn.length = 0; };
       if (method === 'addLayer') return (item: Shape) => { if (item.kind) drawn.push(item); };
+      if (method === 'removeLayer') return (item: Shape) => {
+        const index = drawn.indexOf(item);
+        if (index >= 0) drawn.splice(index, 1);
+      };
       if (method === 'bindTooltip') return (tooltip: Shape['tooltip']) => { if (shape) shape.tooltip = tooltip; };
       if (method === 'setIcon') return (icon: Shape['icon']) => { if (shape) shape.icon = icon; return layer(shape); };
       if (method === 'on') return (_eventName: string, handler: (event: unknown) => void) => {

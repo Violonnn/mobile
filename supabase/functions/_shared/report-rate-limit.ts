@@ -1,6 +1,6 @@
 /** Sliding-window rate limit for resident report creation. */
 
-import { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseFunctionClient } from "./supabase-client.ts";
 
 /** Max successful creates per reporter inside one window. */
 export const MAX_REPORTS_PER_WINDOW = 5;
@@ -20,7 +20,7 @@ function windowExpired(windowStartedAt: string, now: number): boolean {
 
 /** Returns whether the reporter may create another report right now. */
 export async function checkReportCreateAllowed(
-  adminClient: SupabaseClient,
+  adminClient: SupabaseFunctionClient,
   reporterId: string,
 ): Promise<{ ok: true } | { ok: false; retryAfterMinutes: number }> {
   const { data: existing } = await adminClient
@@ -50,7 +50,7 @@ export async function checkReportCreateAllowed(
 
 /** Call only after a successful report insert. */
 export async function recordSuccessfulReportCreate(
-  adminClient: SupabaseClient,
+  adminClient: SupabaseFunctionClient,
   reporterId: string,
 ): Promise<void> {
   const now = Date.now();

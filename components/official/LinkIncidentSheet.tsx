@@ -62,14 +62,11 @@ function LinkIncidentSheetForm(
   const [operationId, setOperationId] = useState(randomUuid);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const [candidateResult, reviewResult] = await Promise.all([
-        fetchIncidentLinkCandidates(reportId),
-        getOfficialReportPublicationReview(reportId),
-      ]);
+  const load = useCallback(() => {
+    return Promise.all([
+      fetchIncidentLinkCandidates(reportId),
+      getOfficialReportPublicationReview(reportId),
+    ]).then(([candidateResult, reviewResult]) => {
       setCandidates(candidateResult.candidates);
       setPublicationReview(reviewResult.review);
       setError(candidateResult.error ?? reviewResult.error);
@@ -84,11 +81,11 @@ function LinkIncidentSheetForm(
         setSensitivityReason('');
       }
       setOperationId(randomUuid());
-    } catch {
+    }).catch(() => {
       setError('Could not load active reports and publication details.');
-    } finally {
+    }).finally(() => {
       setBusy(false);
-    }
+    });
   }, [reportId]);
   useEffect(() => {
     void load();

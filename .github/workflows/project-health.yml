@@ -57,6 +57,30 @@ jobs:
       - name: Lint application and Edge Functions
         run: npm run lint
 
+  edge-functions:
+    name: Edge Function type checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.8.3
+
+      - name: Type-check every configured Edge Function
+        run: npm run check:functions
+
   database:
     name: Database checks
     runs-on: ubuntu-latest
@@ -87,7 +111,94 @@ jobs:
       - name: Run database and RLS tests
         run: npm run test:rls
 
+      - name: Run concurrent report-flow check
+        run: npm run test:concurrency
+
       - name: Stop disposable local database
+        if: always()
+        run: npx --no-install supabase stop --no-backup
+
+  media-integration:
+    name: Local media integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install from lockfile
+        run: npm ci
+
+      - name: Start disposable local Supabase services
+        run: npx --no-install supabase start --exclude realtime,studio,mailpit,logflare,vector,postgres-meta,supavisor
+
+      - name: Wait for local database and API services
+        shell: bash
+        run: |
+          for attempt in $(seq 1 60); do
+            auth_status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:54321/auth/v1/health || true)
+            storage_status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:54321/storage/v1/status || true)
+            if [[ "$auth_status" == "200" && "$storage_status" == "200" ]] && npx --no-install supabase db query --local 'select 1' >/dev/null 2>&1; then
+              echo "Local database, Auth, and Storage are ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Local database or API services did not become ready." >&2
+          exit 1
+
+      - name: Serve configured Edge Functions
+        shell: bash
+        run: |
+          nohup npx --no-install supabase functions serve > "$RUNNER_TEMP/edge-functions.log" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/edge-functions.pid"
+
+      - name: Wait for media-flow functions
+        shell: bash
+        run: |
+          for function_name in process-public-report-photo create-official-report; do
+            case "$function_name" in
+              process-public-report-photo) ready_statuses="200 204" ;;
+              # This endpoint deliberately returns 405 for the readiness probe's OPTIONS request.
+              create-official-report) ready_statuses="405" ;;
+            esac
+            ready=false
+            ready_streak=0
+            for attempt in $(seq 1 90); do
+              status=$(curl --silent --output /dev/null --write-out '%{http_code}' --request OPTIONS \
+                "http://127.0.0.1:54321/functions/v1/$function_name" || true)
+              if [[ " $ready_statuses " == *" $status "* ]]; then
+                ready_streak=$((ready_streak + 1))
+                if [[ "$ready_streak" -ge 2 ]]; then
+                  echo "$function_name returned HTTP $status twice and is ready."
+                  ready=true
+                  break
+                fi
+              else
+                ready_streak=0
+              fi
+              sleep 2
+            done
+            if [[ "$ready" != "true" ]]; then
+              echo "$function_name did not become ready. Edge Function server log:" >&2
+              cat "$RUNNER_TEMP/edge-functions.log" >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify media processing and publication flow
+        run: npm run test:phase4-media
+
+      - name: Stop disposable local Supabase services
         if: always()
         run: npx --no-install supabase stop --no-backup
 
@@ -128,7 +239,7 @@ jobs:
   ci:
     name: CI passed
     if: always()
-    needs: [clean-install, database, bundles]
+    needs: [clean-install, database, edge-functions, media-integration, bundles]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -137,10 +248,12 @@ jobs:
         env:
           CODE_RESULT: ${{ needs.clean-install.result }}
           DATABASE_RESULT: ${{ needs.database.result }}
+          EDGE_FUNCTIONS_RESULT: ${{ needs.edge-functions.result }}
+          MEDIA_RESULT: ${{ needs.media-integration.result }}
           BUNDLES_RESULT: ${{ needs.bundles.result }}
         run: |
-          if [[ "$CODE_RESULT" != "success" || "$DATABASE_RESULT" != "success" || "$BUNDLES_RESULT" != "success" ]]; then
-            echo "CI failed: code=$CODE_RESULT database=$DATABASE_RESULT bundles=$BUNDLES_RESULT"
+          if [[ "$CODE_RESULT" != "success" || "$DATABASE_RESULT" != "success" || "$EDGE_FUNCTIONS_RESULT" != "success" || "$MEDIA_RESULT" != "success" || "$BUNDLES_RESULT" != "success" ]]; then
+            echo "CI failed: code=$CODE_RESULT database=$DATABASE_RESULT edge-functions=$EDGE_FUNCTIONS_RESULT media=$MEDIA_RESULT bundles=$BUNDLES_RESULT"
             exit 1
           fi
-          echo "All code, database, and bundle checks passed."
+          echo "All code, database, Edge Function, media integration, and bundle checks passed."

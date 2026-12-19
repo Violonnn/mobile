@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseFunctionClient } from './supabase-client.ts';
 import { sanitizePublicJpeg } from './public-jpeg.ts';
 
 const BUCKET = 'report-media';
@@ -79,7 +79,7 @@ function isExpectedOriginalPath(path: string, mediaFolder: string): boolean {
 }
 
 async function findStorageObject(
-  admin: SupabaseClient,
+  admin: SupabaseFunctionClient,
   path: string,
 ): Promise<{ id: string; size: number; mimeType: string } | null> {
   const location = splitStoragePath(path);
@@ -100,7 +100,7 @@ async function findStorageObject(
 }
 
 async function downloadObject(
-  admin: SupabaseClient,
+  admin: SupabaseFunctionClient,
   path: string,
   maxBytes: number,
   expectedMimePrefix: string,
@@ -123,7 +123,7 @@ async function sha256(bytes: Uint8Array): Promise<string> {
 }
 
 async function uploadImmutableJpeg(
-  admin: SupabaseClient,
+  admin: SupabaseFunctionClient,
   path: string,
   bytes: Uint8Array,
   expectedHash: string,
@@ -149,7 +149,7 @@ async function uploadImmutableJpeg(
 
 /** Strip metadata from the exact report derivatives, then create immutable safe copies. */
 export async function processPublicPhotoDerivatives(
-  admin: SupabaseClient,
+  admin: SupabaseFunctionClient,
   input: PublicPhotoInput,
 ): Promise<{ processed: ProcessedPublicPhoto | null; error: string | null }> {
   const mediaFolder = joinPath(input.reporterId, input.reportId, input.mediaId);

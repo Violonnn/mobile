@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 
@@ -12,11 +12,11 @@ import {
   publicIncidentTone,
   type PublicIncident,
 } from '../../lib/publicIncidents';
-import { PublicIncidentTags } from '../report/PublicIncidentPost';
 import { homeStyles as styles } from '../../styles/screens/home.styles';
-import { colors, fonts, fontSizes, spacing } from '../../styles/theme';
+import { colors, fonts, fontSizes } from '../../styles/theme';
 import InteractiveMap from '../map/InteractiveMap';
 import {
+  PublicIncidentTags,
   publicIncidentCaption,
   publicIncidentLatestUpdate,
   publicIncidentTitle,
@@ -64,10 +64,9 @@ export default function NearbyReportsPanel({ incidents, loading, error, userLoca
       }
     : userLocation;
 
-  useEffect(() => {
-    if (!selectedIncidentKey || selectedIncidentIndex >= 0) return;
+  if (selectedIncidentKey && selectedIncidentIndex < 0) {
     setSelectedIncidentKey(null);
-  }, [selectedIncidentIndex, selectedIncidentKey]);
+  }
 
   function move(direction: -1 | 1) {
     if (mapIncidents.length < 2) return;

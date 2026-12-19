@@ -168,7 +168,10 @@ select set_config('request.jwt.claim.sub',pg_temp.public_id(1,4)::text,true);
 select lives_ok($$select public.respond_support_request((select id from public.incident_support_requests where incident_case_id=pg_temp.public_id(4,1) and status='requested'),'accept',null)$$,'MDRRMO accepts transfer');
 select set_config('request.jwt.claim.sub',pg_temp.public_id(1,1)::text,true);
 select ok((select exists(select 1 from public.list_resident_report_timeline(pg_temp.public_id(3,1)) where entry_type='transfer_requested' and responsible_office_label='Brgy. Public Local BDRRMO')),'Forwarding timeline preserves barangay responsibility');
-select ok((select exists(select 1 from public.list_resident_report_timeline(pg_temp.public_id(3,1)) where entry_type='transfer_accepted' and responsible_office_label='MDRRMO')),'Accepted transfer timeline names MDRRMO responsibility');
+select ok((select exists(select 1 from public.list_resident_report_timeline(pg_temp.public_id(3,1)) where entry_type='transfer_accepted' and responsible_office_label='MITCOM')),'Accepted transfer timeline names MITCOM responsibility');
+select set_config('request.jwt.claim.sub',pg_temp.public_id(1,4)::text,true);
+select is((select lead_office::text from public.incident_cases where id=pg_temp.public_id(4,1)),'municipal','Accepted transfer assigns municipal operational lead');
+select set_config('request.jwt.claim.sub',pg_temp.public_id(1,1)::text,true);
 
 select * from finish();
 rollback;

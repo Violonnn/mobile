@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { GENERIC_SERVER_ERROR, jsonResponse } from "../_shared/http.ts";
+import type { SupabaseFunctionClient } from "../_shared/supabase-client.ts";
 import {
   checkReportCreateAllowed,
   recordSuccessfulReportCreate,
@@ -155,7 +156,7 @@ function metadataValue(object: Record<string, unknown>, key: string): unknown {
 }
 
 async function inspectObject(
-  adminClient: ReturnType<typeof createClient>,
+  adminClient: SupabaseFunctionClient,
   path: string,
 ): Promise<{ size: number; mimeType: string } | null> {
   const lastSlash = path.lastIndexOf("/");
@@ -179,7 +180,7 @@ async function inspectObject(
 }
 
 async function verifyUploadedMedia(
-  adminClient: ReturnType<typeof createClient>,
+  adminClient: SupabaseFunctionClient,
   reporterId: string,
   reportId: string,
   media: MediaItem[],

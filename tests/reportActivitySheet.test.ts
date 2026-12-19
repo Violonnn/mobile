@@ -708,9 +708,9 @@ test('a native hotline follow-up records only its actual contact without requiri
 
 test('one grouped contact preserves different outcomes and service municipalities', async () => {
   const fixture = loadActivitySheet();
-  choose(fixture, 'Activity group', 'contact');
+  fixture.press(fixture.find((node) => node.props.title === 'Contact & requests'));
   fixture.press(
-    fixture.find((node) => node.props.title === 'Hotline contacted'),
+    fixture.find((node) => node.props.title === RESPONSE_EVENT_LABELS.hotline_contacted),
   );
   fillIdentity(fixture, 'bfp', 'Fire Station', 'Minglanilla');
   choose(fixture, 'Did you reach them?', 'reached');
@@ -837,6 +837,7 @@ test('opening and cancelling the activity chooser preserves entered evidence', (
   const fixture = loadActivitySheet({ initialType: 'dispatch_confirmed' });
   fillDispatch(fixture, 'bfp', 'Fire dispatcher', 'radio');
   fixture.press(fixture.find((node) => node.props.title === 'Change activity'));
+  fixture.press(fixture.find((node) => node.props.title === 'Back to choices'));
   fixture.press(
     fixture.find((node) => node.props.title === 'Keep current activity'),
   );

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
-  StyleSheet,
   PanResponder,
   Text,
   TouchableOpacity,
@@ -10,7 +9,6 @@ import {
 } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import InteractiveMap, {
@@ -40,10 +38,18 @@ import {
   navMetrics,
 } from '../../styles/components/bottomNav.styles';
 import { residentMapStyles as styles } from '../../styles/screens/residentMap.styles';
-import { colors, fonts, radius, spacing } from '../../styles/theme';
+import { spacing } from '../../styles/theme';
 
 const COLLAPSED_HEADER_HEIGHT = 88;
 const RESTING_CONTRIBUTION_LIFT = 12;
+
+function createContributionGestureState() {
+  let activeGesture: { stateID: number } | null = null;
+  return {
+    read: () => activeGesture,
+    write(next: typeof activeGesture) { activeGesture = next; },
+  };
+}
 const CONTRIBUTION_PANEL_STATES: ContributionPanelState[] = [
   'collapsed',
   'medium',
@@ -118,6 +124,7 @@ export default function MapScreen() {
   const [contributionTranslateY] = useState(() => new Animated.Value(0));
   const [highlightedReportTranslateY] = useState(() => new Animated.Value(0));
   const [dragStartOffset] = useState(() => createMutableNumber());
+  const [activeContributionGesture] = useState(createContributionGestureState);
   const [mapFilterVisible, setMapFilterVisible] = useState(false);
   const shouldHideMapFilters =
     fullReportVisible ||
@@ -139,8 +146,6 @@ export default function MapScreen() {
   const [requestedOwnReport, setRequestedOwnReport] = useState<MapReportMarker | null>(null);
   const [requestedOwnError, setRequestedOwnError] = useState<string | null>(null);
   const [requestRetry, setRequestRetry] = useState(0);
-  const [ownExactLocationReportIds, setOwnExactLocationReportIds] = useState<Set<string>>(() => new Set());
-  const [ownLocationPreferencesError, setOwnLocationPreferencesError] = useState<string | null>(null);
   const [publicationPreferenceRefresh, setPublicationPreferenceRefresh] = useState(0);
   const markers = useMemo(() => requestedOwnReport && requestedOwnReport.reporter.id === profile?.id && !loadedMarkers.some((report) => report.id === requestedOwnReport.id)
     ? [requestedOwnReport, ...loadedMarkers]
@@ -148,14 +153,23 @@ export default function MapScreen() {
   useEffect(() => subscribeToReportPublicationChanges(() => {
     setPublicationPreferenceRefresh((current) => current + 1);
   }), []);
+  const ownerLocationRequest = useMemo(() => ({ markers, publicationPreferenceRefresh, ownerId: profile?.id }),
+    [markers, publicationPreferenceRefresh, profile?.id]);
+  const [ownerLocationChoices, setOwnerLocationChoices] = useState<{
+    request: typeof ownerLocationRequest;
+    allowedIds: Set<string>;
+    failed: boolean;
+  } | null>(null);
+  // Prior permissions stop applying as soon as the owner or request inputs change.
+  const currentOwnerLocationChoices = ownerLocationChoices?.request === ownerLocationRequest
+    ? ownerLocationChoices : null;
+  const ownLocationPreferencesError = currentOwnerLocationChoices?.failed
+    ? 'Could not verify your location sharing choices. Some report pins are hidden. Tap to retry.'
+    : null;
   useEffect(() => {
     let cancelled = false;
-    const allowedIds = new Set(markers
-      .filter((marker) => marker.isPending && marker.allowExactLocation === true)
-      .map((marker) => marker.id));
-    const serverReportIds = markers.filter((marker) => !marker.isPending).map((marker) => marker.id).sort();
-    setOwnExactLocationReportIds(new Set(allowedIds));
-    setOwnLocationPreferencesError(null);
+    const allowedIds = new Set<string>();
+    const serverReportIds = ownerLocationRequest.markers.filter((marker) => !marker.isPending).map((marker) => marker.id).sort();
 
     async function loadOwnerLocationChoices() {
       let choiceLoadFailed = false;
@@ -172,16 +186,17 @@ export default function MapScreen() {
           if (result.error) choiceLoadFailed = true;
           if (result.preferences?.allowExactLocation) allowedIds.add(result.reportId);
         }
-        setOwnExactLocationReportIds(new Set(allowedIds));
-      }
-      if (!cancelled && choiceLoadFailed) {
-        setOwnLocationPreferencesError('Could not verify your location sharing choices. Some report pins are hidden. Tap to retry.');
+        setOwnerLocationChoices({
+          request: ownerLocationRequest,
+          allowedIds: new Set(allowedIds),
+          failed: start + batch.length === serverReportIds.length && choiceLoadFailed,
+        });
       }
     }
 
     void loadOwnerLocationChoices();
     return () => { cancelled = true; };
-  }, [markers, publicationPreferenceRefresh]);
+  }, [ownerLocationRequest]);
 
   // Publicly shared reports use the privacy-limited, officially approved
   // projection for corrected coordinates. Other own pins require the owner's
@@ -192,11 +207,14 @@ export default function MapScreen() {
       .map((incident) => [incident.reportId as string, incident.exactLocation!]));
     return markers.flatMap((marker) => {
       const publicLocation = exactLocationsByReportId.get(marker.id);
-      if (!ownExactLocationReportIds.has(marker.id)) return [];
+      const allowExactLocation = marker.isPending
+        ? marker.allowExactLocation === true
+        : currentOwnerLocationChoices?.allowedIds.has(marker.id);
+      if (!allowExactLocation) return [];
       const location = publicLocation ?? marker;
       return [{ ...marker, latitude: location.latitude, longitude: location.longitude }];
     });
-  }, [eligiblePublicIncidents, markers, ownExactLocationReportIds]);
+  }, [currentOwnerLocationChoices, eligiblePublicIncidents, markers]);
   const currentUserId = profile?.id ?? null;
 
   useEffect(() => {
@@ -232,40 +250,6 @@ export default function MapScreen() {
       };
     }, []),
   );
-
-  useEffect(() => {
-    if (mapFilterVisible && contributionPanelState !== 'collapsed') {
-      setMapFilterVisible(false);
-    }
-  }, [contributionPanelState, mapFilterVisible]);
-
-  useEffect(() => {
-    // Route state is external to React; apply it after commit to avoid a cascading render.
-    const routeSyncTimer = setTimeout(() => {
-      if (!requestedReportId) {
-        handledRouteReportIdRef.current = null;
-        return;
-      }
-      if (handledRouteReportIdRef.current === requestedReportId) return;
-
-      const requestedReport = mapMarkers.find((marker) => marker.id === requestedReportId);
-      if (!requestedReport) return;
-
-      handledRouteReportIdRef.current = requestedReportId;
-      setLayers((current) => ({ ...current, reports: true }));
-      setHighlightedResourceId(null);
-      setFullReportVisible(true);
-      setSelectedReportIds([requestedReport.id]);
-      setHighlightedReportId(requestedReport.id);
-      setFocusTarget({
-        reportId: requestedReport.id,
-        latitude: requestedReport.latitude,
-        longitude: requestedReport.longitude,
-      });
-      router.setParams({ reportId: undefined });
-    }, 0);
-    return () => clearTimeout(routeSyncTimer);
-  }, [mapMarkers, requestedReportId, router]);
 
   const facilityMarkers = useMemo<MapResourceMarker[]>(
     () =>
@@ -494,6 +478,7 @@ export default function MapScreen() {
 
   const settleContributions = useCallback(
     (nextState: ContributionPanelState) => {
+      if (nextState !== 'collapsed') setMapFilterVisible(false);
       contributionPanelStateIndex.write(CONTRIBUTION_PANEL_STATES.indexOf(nextState));
       setContributionPanelState(nextState);
       Animated.spring(contributionTranslateY, {
@@ -507,22 +492,54 @@ export default function MapScreen() {
     [contributionOffsets, contributionPanelStateIndex, contributionTranslateY],
   );
 
-  useEffect(() => {
-    if (!shouldHideMapFilters) return;
+  const closeMapPanels = useCallback(() => {
+    const hadActiveGesture = activeContributionGesture.read() !== null;
+    // Native callbacks from a gesture interrupted by details can arrive later.
+    activeContributionGesture.write(null);
     setMapFilterVisible(false);
-    if (contributionPanelState !== 'collapsed') {
+    if (hadActiveGesture || contributionPanelStateIndex.read() !== CONTRIBUTION_PANEL_STATES.indexOf('collapsed')) {
       settleContributions('collapsed');
     }
-  }, [contributionPanelState, settleContributions, shouldHideMapFilters]);
+  }, [activeContributionGesture, contributionPanelStateIndex, settleContributions]);
+
+  useEffect(() => {
+    // Route state is external to React; apply it after commit to avoid a cascading render.
+    const routeSyncTimer = setTimeout(() => {
+      if (!requestedReportId) {
+        handledRouteReportIdRef.current = null;
+        return;
+      }
+      if (handledRouteReportIdRef.current === requestedReportId) return;
+
+      const requestedReport = mapMarkers.find((marker) => marker.id === requestedReportId);
+      if (!requestedReport) return;
+
+      handledRouteReportIdRef.current = requestedReportId;
+      setLayers((current) => ({ ...current, reports: true }));
+      setHighlightedResourceId(null);
+      closeMapPanels();
+      setFullReportVisible(true);
+      setSelectedReportIds([requestedReport.id]);
+      setHighlightedReportId(requestedReport.id);
+      setFocusTarget({
+        reportId: requestedReport.id,
+        latitude: requestedReport.latitude,
+        longitude: requestedReport.longitude,
+      });
+      router.setParams({ reportId: undefined });
+    }, 0);
+    return () => clearTimeout(routeSyncTimer);
+  }, [closeMapPanels, mapMarkers, requestedReportId, router]);
 
   const handleMapFilterVisibilityChange = useCallback(
     (visible: boolean) => {
+      if (visible && shouldHideMapFilters) return;
       if (visible && contributionPanelState !== 'collapsed') {
         settleContributions('collapsed');
       }
       setMapFilterVisible(visible);
     },
-    [contributionPanelState, settleContributions],
+    [contributionPanelState, settleContributions, shouldHideMapFilters],
   );
 
   useFocusEffect(
@@ -577,16 +594,18 @@ export default function MapScreen() {
       }
 
       setHighlightedReportId(null);
+      if (reportIds.length > 0) closeMapPanels();
       setSelectedReportIds(reportIds);
     },
-    [markers],
+    [closeMapPanels, markers],
   );
 
   const openHighlightedReportDetails = useCallback(() => {
     if (!highlightedReport) return;
+    closeMapPanels();
     setSelectedReportIds([highlightedReport.id]);
     setFullReportVisible(true);
-  }, [highlightedReport]);
+  }, [closeMapPanels, highlightedReport]);
 
   const clearHighlightedReport = useCallback(() => {
     setHighlightedReportId(null);
@@ -598,13 +617,18 @@ export default function MapScreen() {
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, gesture) =>
-          Math.abs(gesture.dy) > 7 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
-        onPanResponderGrant: () => {
+          !shouldHideMapFilters && Math.abs(gesture.dy) > 7 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+        onPanResponderGrant: (_, gesture) => {
+          if (shouldHideMapFilters) return;
+          const activeGesture = { stateID: gesture.stateID };
+          activeContributionGesture.write(activeGesture);
           contributionTranslateY.stopAnimation((currentOffset) => {
+            if (activeContributionGesture.read() !== activeGesture) return;
             dragStartOffset.write(currentOffset);
           });
         },
         onPanResponderMove: (_, gesture) => {
+          if (activeContributionGesture.read()?.stateID !== gesture.stateID) return;
           const nextOffset = Math.max(
             0,
             Math.min(contributionOffsets.collapsed, dragStartOffset.read() + gesture.dy),
@@ -612,9 +636,14 @@ export default function MapScreen() {
           contributionTranslateY.setValue(nextOffset);
         },
         onPanResponderRelease: (_, gesture) => {
+          const activeGesture = activeContributionGesture.read();
+          if (activeGesture?.stateID !== gesture.stateID) return;
+          // PanResponder resets the gesture before the native offset arrives.
+          const draggedDown = gesture.vy > 0.35 || gesture.dy > 54;
+          const draggedUp = gesture.vy < -0.35 || gesture.dy < -54;
           contributionTranslateY.stopAnimation((currentOffset) => {
-            const draggedDown = gesture.vy > 0.35 || gesture.dy > 54;
-            const draggedUp = gesture.vy < -0.35 || gesture.dy < -54;
+            if (activeContributionGesture.read() !== activeGesture) return;
+            activeContributionGesture.write(null);
 
             if (draggedDown) {
               settleContributions(
@@ -640,16 +669,20 @@ export default function MapScreen() {
             settleContributions(closestState);
           });
         },
-        onPanResponderTerminate: () => {
+        onPanResponderTerminate: (_, gesture) => {
+          if (activeContributionGesture.read()?.stateID !== gesture.stateID) return;
+          activeContributionGesture.write(null);
           settleContributions(contributionPanelState);
         },
       }),
     [
+      activeContributionGesture,
       contributionOffsets,
       contributionPanelState,
       contributionTranslateY,
       dragStartOffset,
       settleContributions,
+      shouldHideMapFilters,
     ],
   );
 
@@ -727,6 +760,7 @@ export default function MapScreen() {
             bottomOffset={highlightedReportBottomOffset}
             onClose={clearHighlightedIncident}
             onOpenDetails={() => {
+              closeMapPanels();
               setSelectedIncidentId(highlightedIncident.incidentCaseId);
               setSelectedPublicReportId(highlightedIncident.reportId ?? null);
             }}
@@ -807,10 +841,3 @@ export default function MapScreen() {
     </ReportEngagementProvider>
   );
 }
-
-const publicStyles = StyleSheet.create({
-  toolbarButton: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: spacing.sm, padding: spacing.md, backgroundColor: colors.card, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
-  sheet: { padding: spacing.md, paddingBottom: spacing.xl, gap: spacing.md },
-  title: { fontFamily: fonts.semibold, fontSize: 18, color: colors.text },
-  caption: { fontFamily: fonts.regular, fontSize: 13, color: colors.textMuted },
-});

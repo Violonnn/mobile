@@ -116,8 +116,8 @@ export function useReportFlow(active: boolean) {
   const [outsideCoverage, setOutsideCoverage] = useState(false);
 
   const submitLock = useRef(false);
-  const locationRequests = useRef(createLocationRequestTracker()).current;
-  const addressRequests = useRef(createLocationRequestTracker()).current;
+  const [locationRequests] = useState(createLocationRequestTracker);
+  const [addressRequests] = useState(createLocationRequestTracker);
   const locationPermissionCheck = useRef<Promise<boolean> | null>(null);
   const locationFetchStarted = useRef(false);
   const locationStepEntry = useRef(0);

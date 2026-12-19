@@ -1,4 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseFunctionClient } from "./supabase-client.ts";
 
 const MAX_ORIGINAL_BYTES = 20 * 1024 * 1024;
 const MAX_DISPLAY_BYTES = 2 * 1024 * 1024;
@@ -24,7 +24,7 @@ function metadataValue(object: Record<string, unknown>, key: string): unknown {
 }
 
 async function inspectObject(
-  admin: SupabaseClient,
+  admin: SupabaseFunctionClient,
   bucket: string,
   path: string,
 ): Promise<{ size: number; mimeType: string } | null> {
@@ -48,7 +48,7 @@ async function inspectObject(
 
 /** Validate caller-owned paths and server-observed Storage size/MIME metadata. */
 export async function verifyPrivateMedia(params: {
-  admin: SupabaseClient;
+  admin: SupabaseFunctionClient;
   bucket: string;
   userId: string;
   parentId: string;

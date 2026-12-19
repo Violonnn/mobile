@@ -1,4 +1,4 @@
-import { SupabaseClient } from "@supabase/supabase-js";
+import type { SupabaseFunctionClient } from "./supabase-client.ts";
 
 /** Minimum wait between OTP sends for the same phone. */
 export const OTP_COOLDOWN_SECONDS = 60;
@@ -35,7 +35,7 @@ function cooldownSecondsRemaining(lastSentAt: string | null): number {
 }
 
 async function fetchRecord(
-  adminClient: SupabaseClient,
+  adminClient: SupabaseFunctionClient,
   phone: string,
 ): Promise<OtpRecord | null> {
   const { data } = await adminClient
@@ -48,7 +48,7 @@ async function fetchRecord(
 }
 
 export async function getOtpLimitStatus(
-  adminClient: SupabaseClient,
+  adminClient: SupabaseFunctionClient,
   phone: string,
 ): Promise<OtpLimitStatus> {
   const record = await fetchRecord(adminClient, phone);
@@ -80,7 +80,7 @@ export type OtpSendAttemptResult =
   | { allowed: false; error: string; sendCount: number; cooldownSeconds: number; limitReached: boolean };
 
 export async function checkAndRecordOtpSend(
-  adminClient: SupabaseClient,
+  adminClient: SupabaseFunctionClient,
   phone: string,
 ): Promise<OtpSendAttemptResult> {
   const now = new Date().toISOString();
