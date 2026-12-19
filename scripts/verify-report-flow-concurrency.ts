@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { localSqlJsonArguments, parseLocalSqlRows } from './local-sql-json.ts';
 
 const executeFile = promisify(execFile);
 const projectRoot = path.resolve(import.meta.dirname, '..');
@@ -23,7 +24,7 @@ async function runLocalSql(sql: string): Promise<string> {
   const sqlPath = path.join(temporaryDirectory, `${randomUUID()}.sql`);
   await writeFile(sqlPath, sql, 'utf8');
   try {
-    const result = await executeFile(process.execPath, [cliPath, 'db', 'query', '--local', '--output-format', 'json', '--file', sqlPath], {
+    const result = await executeFile(process.execPath, [cliPath, ...localSqlJsonArguments, '--file', sqlPath], {
       cwd: projectRoot,
       timeout: 45_000,
       windowsHide: true,
@@ -37,8 +38,7 @@ async function runLocalSql(sql: string): Promise<string> {
 }
 
 async function readRows(sql: string): Promise<Record<string, unknown>[]> {
-  const result = JSON.parse(await runLocalSql(sql)) as { rows: Record<string, unknown>[] };
-  return result.rows;
+  return parseLocalSqlRows(await runLocalSql(sql));
 }
 
 async function waitForDatabaseState(application: string, waitEvent: string): Promise<void> {

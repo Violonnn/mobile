@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { createClient } from '@supabase/supabase-js';
 import { sanitizePublicJpeg } from '../supabase/functions/_shared/public-jpeg.ts';
+import { localSqlJsonArguments, parseLocalSqlRows } from './local-sql-json.ts';
 
 const executeFile = promisify(execFile);
 const projectRoot = path.resolve(import.meta.dirname, '..');
@@ -49,13 +50,15 @@ function parseCliJson(output: string): Record<string, unknown> {
   return JSON.parse(output.slice(output.indexOf('{'), output.lastIndexOf('}') + 1));
 }
 
-async function localSql(sql: string): Promise<Record<string, unknown>[]> {
+async function localSql(sql: string): Promise<string> {
   const sqlPath = path.join(projectRoot, 'tmp', `review-photo-${randomUUID()}.sql`);
   sqlFiles.push(sqlPath);
   await writeFile(sqlPath, sql, 'utf8');
-  const output = await executeCli(['db', 'query', '--local', '--output-format', 'json', '--file', sqlPath]);
-  if (!output.includes('{')) return [];
-  return (parseCliJson(output).rows ?? []) as Record<string, unknown>[];
+  return executeCli([...localSqlJsonArguments, '--file', sqlPath]);
+}
+
+async function readRows(sql: string): Promise<Record<string, unknown>[]> {
+  return parseLocalSqlRows(await localSql(sql));
 }
 
 const localConfig = parseCliJson(await executeCli(['status', '--output', 'json']));
@@ -159,7 +162,7 @@ try {
   const processed = await processAs(officerToken);
   assert.equal(processed.status, 200, `Processing must succeed: ${String(processed.body.error ?? '')}`);
   assert.equal(processed.body.verified, true);
-  const proofRows = await localSql(`select public.is_verified_public_report_photo('${reportId}','${mediaId}') as verified;`);
+  const proofRows = await readRows(`select public.is_verified_public_report_photo('${reportId}','${mediaId}') as verified;`);
   assert.equal(proofRows[0]?.verified, true, 'The proof must match real stored objects');
 
   for (const safePath of [displaySafePath, thumbnailSafePath]) {
@@ -196,7 +199,7 @@ try {
     ...reviewedPublication, p_photo_media_ids: [randomUUID()],
   });
   assert.ok(failedPublication.error, 'A missing selected photo must fail the whole confirmation');
-  const failedRows = await localSql(`select incident_case_id is null as still_private
+  const failedRows = await readRows(`select incident_case_id is null as still_private
     from public.reports where id='${reportId}';`);
   assert.equal(failedRows[0]?.still_private, true, 'Publication failure must roll back incident creation');
   // Simultaneous identical attempts must serialize into one committed incident.
@@ -208,7 +211,7 @@ try {
   assert.equal(confirmed.data?.publicAvailable, true);
   assert.equal(replayed.error, null);
   assert.equal(replayed.data?.incidentCaseId, confirmed.data?.incidentCaseId);
-  const caseRows = await localSql(`select count(*)::integer as total
+  const caseRows = await readRows(`select count(*)::integer as total
     from public.incident_cases where source_report_id='${reportId}';`);
   assert.equal(caseRows[0]?.total, 1, 'A repeated confirmation must create only one incident');
 
@@ -350,7 +353,7 @@ try {
   assert.ok(rejectedClientCall.error);
   assert.equal(rejectedClientCall.response?.status, 400,
     'The mobile SDK must preserve a confirmed rejection status for form recovery');
-  const fieldBefore = await localSql(`select count(*)::integer as total from public.reports where id='${officialReportId}';`);
+  const fieldBefore = await readRows(`select count(*)::integer as total from public.reports where id='${officialReportId}';`);
   assert.equal(fieldBefore[0]?.total, 0);
   const fieldResult = await submitFieldObservation(officialPayload);
   assert.equal(fieldResult.status, 200, `Official intake must succeed: ${String(fieldResult.body.error ?? '')}`);
@@ -367,7 +370,7 @@ try {
   assert.equal(fieldReplay.body.incidentCaseId, fieldResult.body.incidentCaseId);
   const officialPost = await reader.rpc('get_public_report', { p_report_id: officialReportId });
   assert.equal(officialPost.error, null);
-  const officialSource = await localSql(`select title from public.reports where id='${officialReportId}';`);
+  const officialSource = await readRows(`select title from public.reports where id='${officialReportId}';`);
   assert.equal(officialSource[0]?.title, 'Flood', 'Blank official title uses the existing public category label');
   assert.equal(officialPost.data?.report?.public_title, officialSource[0]?.title,
     'Public post text is derived from the stored official source title');
