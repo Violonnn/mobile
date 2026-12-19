@@ -53,7 +53,7 @@ async function localSql(sql: string): Promise<Record<string, unknown>[]> {
   const sqlPath = path.join(projectRoot, 'tmp', `review-photo-${randomUUID()}.sql`);
   sqlFiles.push(sqlPath);
   await writeFile(sqlPath, sql, 'utf8');
-  const output = await executeCli(['db', 'query', '--local', '--file', sqlPath]);
+  const output = await executeCli(['db', 'query', '--local', '--output-format', 'json', '--file', sqlPath]);
   if (!output.includes('{')) return [];
   return (parseCliJson(output).rows ?? []) as Record<string, unknown>[];
 }

@@ -1,6 +1,6 @@
 /// <reference path="../types/bcryptjs.d.ts" />
 
-// The shared declaration supplies bcrypt's default export, which esm.sh's external types omit.
+// The pinned bcrypt package does not ship TypeScript declarations.
 import { createClient } from "@supabase/supabase-js";
 import bcrypt from "bcryptjs";
 import { GENERIC_SERVER_ERROR, jsonResponse } from "../_shared/http.ts";

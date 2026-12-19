@@ -23,7 +23,7 @@ async function runLocalSql(sql: string): Promise<string> {
   const sqlPath = path.join(temporaryDirectory, `${randomUUID()}.sql`);
   await writeFile(sqlPath, sql, 'utf8');
   try {
-    const result = await executeFile(process.execPath, [cliPath, 'db', 'query', '--local', '--file', sqlPath], {
+    const result = await executeFile(process.execPath, [cliPath, 'db', 'query', '--local', '--output-format', 'json', '--file', sqlPath], {
       cwd: projectRoot,
       timeout: 45_000,
       windowsHide: true,
