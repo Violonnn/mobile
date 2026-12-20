@@ -152,10 +152,7 @@ Deno.serve(async (req) => {
   } = await userClient.auth.getUser(accessToken);
 
   if (userError || !user) {
-    console.error(
-      "complete-registration: getUser failed",
-      userError?.message ?? "no user returned",
-    );
+    console.error("complete-registration: getUser failed");
     return jsonResponse({ error: "Unauthorized" }, 401);
   }
 
@@ -163,10 +160,7 @@ Deno.serve(async (req) => {
   const authPhone = user.phone ? normalizePhilippinePhone(user.phone) : "";
   const bodyPhone = normalizePhilippinePhone(phone);
   if (!authPhone || authPhone !== bodyPhone) {
-    console.warn("complete-registration: phone mismatch for user", user.id, {
-      authPhone,
-      bodyPhone,
-    });
+    console.warn("complete-registration: verified phone mismatch");
     return jsonResponse({ error: PHONE_SESSION_ERROR }, 403);
   }
 
@@ -209,7 +203,7 @@ Deno.serve(async (req) => {
   });
 
   if (insertError) {
-    console.error("complete-registration: profile insert failed", insertError.message);
+    console.error("complete-registration: profile insert failed");
     if (insertError.code === "23505") {
       return jsonResponse({ error: PROFILE_EXISTS_ERROR }, 409);
     }
@@ -226,7 +220,7 @@ Deno.serve(async (req) => {
 
   if (emailError) {
     // Profile is saved; verify-login retries login email setup on first PIN login.
-    console.error("complete-registration: login email setup failed", emailError.message);
+    console.error("complete-registration: login email setup failed");
   }
 
   return jsonResponse({ success: true }, 200);

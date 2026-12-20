@@ -1,66 +1,55 @@
 import type { Href } from 'expo-router';
-import { getActiveSession, logout } from './auth';
 import { supabase } from './supabase';
 import { fetchActiveOfficialAccess } from './officialRegistration';
 import { isAuthorizationFailure } from './adminInvitePolicy';
 
 /** Destinations after a valid session is resolved by role/status. */
 export type PortalDestination = Href;
+export type PortalAccessResult =
+  | { status: 'allowed'; destination: PortalDestination }
+  | { status: 'denied' | 'unavailable' };
 
 /**
  * Resolve where an authenticated user belongs.
  * Active officials land on the official incident-operations workspace (/official).
  * Admins land on /admin. Residents land on the resident home shell.
  */
+export async function checkPortalDestination(
+  expectedOwnerId?: string,
+  signal?: AbortSignal,
+): Promise<PortalAccessResult> {
+  try {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) return { status: isAuthorizationFailure(error.code, error.status) ? 'denied' : 'unavailable' };
+    const ownerId = data.session?.user.id;
+    if (!ownerId || (expectedOwnerId && expectedOwnerId !== ownerId) || signal?.aborted) return { status: 'denied' };
+
+    const adminQuery = supabase.rpc('am_i_admin');
+    const { data: isAdmin, error: adminError, status: adminStatus } = await (signal ? adminQuery.abortSignal(signal) : adminQuery);
+    if (signal?.aborted) return { status: 'unavailable' };
+    if (adminError) return { status: isAuthorizationFailure(adminError.code, adminStatus) ? 'denied' : 'unavailable' };
+    if (isAdmin) return { status: 'allowed', destination: '/admin' };
+
+    const { scope, error: officialError, denied } = await fetchActiveOfficialAccess(signal);
+    if (signal?.aborted) return { status: 'unavailable' };
+    if (officialError) return { status: denied ? 'denied' : 'unavailable' };
+    if (scope) return { status: 'allowed', destination: '/official' };
+
+    const profileQuery = supabase.from('app_profiles_public').select('status, role').eq('id', ownerId);
+    const { data: profile, error: profileError, status } = await (signal ? profileQuery.abortSignal(signal) : profileQuery).maybeSingle();
+    if (profileError) return { status: isAuthorizationFailure(profileError.code, status) ? 'denied' : 'unavailable' };
+    if (profile && (profile.status !== 'active' || profile.role !== 'resident')) return { status: 'denied' };
+
+    // A missing shared profile still maps to resident, as in current_app_role().
+    return { status: 'allowed', destination: '/(main)/home' };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 export async function resolveSessionDestination(): Promise<PortalDestination | null> {
-  const session = await getActiveSession();
-  if (!session) return null;
-
-  const { data: isAdmin, error: adminError } = await supabase.rpc('am_i_admin');
-  if (adminError) {
-    await logout();
-    return null;
-  }
-
-  if (isAdmin) {
-    return '/admin' as Href;
-  }
-
-  const { scope, error: officialError } = await fetchActiveOfficialAccess();
-  if (officialError) {
-    await logout();
-    return null;
-  }
-
-  if (scope) {
-    return '/official' as Href;
-  }
-
-  const { data: profile, error: profileError } = await supabase
-    .from('app_profiles_public')
-    .select('status, role')
-    .eq('id', session.user.id)
-    .maybeSingle();
-
-  if (profileError) {
-    await logout();
-    return null;
-  }
-
-  // Suspended / missing non-resident rows cannot stay signed in here.
-  if (profile && profile.status !== 'active') {
-    await logout();
-    return null;
-  }
-
-  // Mayor/officer without passing the access check (pending/incomplete) → out.
-  if (profile && (profile.role === 'mayor' || profile.role === 'officer')) {
-    await logout();
-    return null;
-  }
-
-  // Missing app_profiles row still maps to resident (matches current_app_role()).
-  return '/(main)/home' as Href;
+  const result = await checkPortalDestination();
+  return result.status === 'allowed' ? result.destination : null;
 }
 
 export type ActiveAdminAccessResult =
@@ -130,16 +119,4 @@ export async function checkActiveAdminAccess(): Promise<ActiveAdminAccessResult>
 export async function requireActiveAdmin(): Promise<boolean> {
   const result = await checkActiveAdminAccess();
   return result.status === 'allowed';
-}
-
-/**
- * True when the current session is an active mayor / MDRRMO / BDRRMO.
- * Uses the parameterless check_active_official_access() RPC.
- */
-export async function requireActiveOfficialPortal(): Promise<boolean> {
-  const session = await getActiveSession();
-  if (!session) return false;
-
-  const { scope } = await fetchActiveOfficialAccess();
-  return !!scope;
 }

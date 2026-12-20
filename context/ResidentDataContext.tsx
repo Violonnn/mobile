@@ -64,7 +64,7 @@ function isFresh(loadedAt: number, staleTimeMs: number): boolean {
   return loadedAt > 0 && Date.now() - loadedAt < staleTimeMs;
 }
 
-export function ResidentDataProvider({ children }: PropsWithChildren) {
+export function ResidentDataProvider({ children, ownerId }: PropsWithChildren<{ ownerId: string }>) {
   const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [barangays, setBarangays] = useState<BarangayOption[]>([]);
   const [profileInitialLoading, setProfileInitialLoading] = useState(true);
@@ -72,6 +72,7 @@ export function ResidentDataProvider({ children }: PropsWithChildren) {
   const [profileError, setProfileError] = useState<string | null>(null);
   const profileLoadedAtRef = useRef(0);
   const profileRequestRef = useRef<Promise<void> | null>(null);
+  const mountedRef = useRef(false);
 
   const [hotlines, setHotlines] = useState<HotlineRecord[]>([]);
   const [facilities, setFacilities] = useState<FacilityRecord[]>([]);
@@ -105,8 +106,9 @@ export function ResidentDataProvider({ children }: PropsWithChildren) {
         fetchMyProfile({ force: options?.force }),
         fetchBarangays({ force: options?.force }),
       ]);
+      if (!mountedRef.current) return;
 
-      if (profileResult.error || !profileResult.profile) {
+      if (profileResult.error || profileResult.profile?.id !== ownerId) {
         setProfileError(profileResult.error || 'Your resident profile could not be found.');
       } else {
         setProfile(profileResult.profile);
@@ -127,7 +129,7 @@ export function ResidentDataProvider({ children }: PropsWithChildren) {
 
     profileRequestRef.current = request;
     return request;
-  }, []);
+  }, [ownerId]);
 
   const ensureHotlines = useCallback(async (options?: LoadOptions) => {
     if (!options?.force && isFresh(hotlinesLoadedAtRef.current, RESOURCE_STALE_TIME_MS)) return;
@@ -199,7 +201,9 @@ export function ResidentDataProvider({ children }: PropsWithChildren) {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void refreshProfile();
+    return () => { mountedRef.current = false; };
   }, [refreshProfile]);
 
   useEffect(() => {
@@ -226,11 +230,12 @@ export function ResidentDataProvider({ children }: PropsWithChildren) {
   }, [channelName, ensureCenters, ensureFacilities, ensureHotlines]);
 
   const updateProfile = useCallback((nextProfile: PublicProfile) => {
+    if (!mountedRef.current || nextProfile.id !== ownerId) return;
     setProfile(nextProfile);
     setCachedMyProfile(nextProfile);
     profileLoadedAtRef.current = Date.now();
     setProfileError(null);
-  }, []);
+  }, [ownerId]);
 
   const barangayNamesById = useMemo(
     () => new Map(barangays.map((barangay) => [barangay.id, barangay.name])),

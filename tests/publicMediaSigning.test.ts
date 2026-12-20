@@ -6,7 +6,8 @@ import ts from 'typescript';
 
 import * as mediaPolicy from '../lib/mediaPolicy.ts';
 
-function loadSigningRuntime(response: { data: unknown; error: { message: string } | null }) {
+type SigningResponse = { data: unknown; error: { message: string } | null };
+function loadSigningRuntime(response: SigningResponse | Promise<SigningResponse>) {
   const requests: { paths: string[]; lifetime: number }[] = [];
   const compiled = ts.transpileModule(readFileSync(new URL('../lib/mediaUrlCache.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -66,6 +67,20 @@ test('publication cache invalidation forces fresh authorization without shorteni
   assert.equal(requests.length, 1);
   assert.equal(requests[0].lifetime, 3600);
   runtime.clearSignedMediaUrlCache();
+  await runtime.resolveSignedMediaUrls(request);
+  assert.equal(requests.length, 2);
+});
+
+test('late private signing responses cannot restore URLs after access invalidation', async () => {
+  let completeSigning!: (response: SigningResponse) => void;
+  const { runtime, requests } = loadSigningRuntime(new Promise((resolve) => { completeSigning = resolve; }));
+  const request = { bucket: 'report-media', storagePaths: ['private-original'], variant: 'original' };
+  const pending = runtime.resolveSignedMediaUrls(request);
+  runtime.clearSignedMediaUrlCache();
+  completeSigning({ data: [{ path: 'private-original', signedUrl: 'signed:private' }], error: null });
+  const result = await pending;
+  assert.equal(result.urls.size, 0);
+  assert.ok(result.error);
   await runtime.resolveSignedMediaUrls(request);
   assert.equal(requests.length, 2);
 });

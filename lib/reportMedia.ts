@@ -462,6 +462,7 @@ export async function uploadReportMedia(params: {
   userId: string;
   reportId: string;
   media: CapturedMedia;
+  getUploadAuthorization?: () => Promise<string | null>;
 }): Promise<{
   storagePath: string | null;
   displayStoragePath: string | null;
@@ -544,12 +545,23 @@ export async function uploadReportMedia(params: {
         const uploadBytes = uploadItem.uri === params.media.localUri
           ? mediaBytes
           : await uploadFile.arrayBuffer();
+        const authorization = await params.getUploadAuthorization?.();
+        if (authorization === null) {
+          return {
+            storagePath: null,
+            displayStoragePath: null,
+            thumbnailStoragePath: null,
+            error: 'The report account changed during delivery.',
+            retryable: false,
+          };
+        }
         const { error } = await supabase.storage
           .from(REPORT_BUCKET)
           .upload(uploadItem.path, uploadBytes, {
             contentType: uploadItem.contentType,
             cacheControl: '3600',
             upsert: true,
+            ...(authorization ? { headers: { Authorization: authorization } } : {}),
           });
         if (error) {
           uploadError = error.message;

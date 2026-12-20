@@ -74,7 +74,7 @@ function buildAddressFromBarangay(
   };
 }
 
-export function useReportFlow(active: boolean) {
+export function useReportFlow(active: boolean, ownerId: string) {
   const [step, setStep] = useState<ReportStep>('attachments');
   const [progress, setProgress] = useState(0);
 
@@ -680,7 +680,7 @@ export function useReportFlow(active: boolean) {
     setSubmitting(true);
     setError(null);
 
-    const { reportId, error: submitError } = await enqueueResidentReport({
+    const { reportId, error: submitError } = await enqueueResidentReport(ownerId, {
       title,
       description,
       position,
@@ -712,6 +712,7 @@ export function useReportFlow(active: boolean) {
     setProgress(PROGRESS.submitted);
     setStep('success');
   }, [
+    ownerId,
     title,
     description,
     position,
@@ -736,7 +737,7 @@ export function useReportFlow(active: boolean) {
 
     let cancelled = false;
     const check = async () => {
-      const queued = await getQueuedReport(queuedReportId);
+      const queued = await getQueuedReport(ownerId, queuedReportId);
       if (cancelled) return;
       if (!queued) {
         // Missing local state is not proof that Supabase received the report.
@@ -784,15 +785,15 @@ export function useReportFlow(active: boolean) {
       cancelled = true;
       unsub();
     };
-  }, [step, queuedReportId]);
+  }, [step, queuedReportId, ownerId]);
 
   const retrySync = useCallback(() => {
     if (!queuedReportId || !syncCanRetry || outsideCoverage) return;
     setSyncStatus('syncing');
     setSyncError(null);
     setSyncCanRetry(true);
-    void flushReportQueue();
-  }, [queuedReportId, syncCanRetry, outsideCoverage]);
+    void flushReportQueue(ownerId);
+  }, [queuedReportId, syncCanRetry, outsideCoverage, ownerId]);
 
   return {
     step,

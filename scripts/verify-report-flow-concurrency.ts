@@ -16,6 +16,9 @@ const barangayId = randomUUID();
 const reportId = randomUUID();
 const firstApplication = `flow_first_${reportId}`;
 const secondApplication = `flow_second_${reportId}`;
+const attemptPhone = `pin-concurrency-${reportId}`;
+const pinUserId = randomUUID();
+const registeredPhone = `pin-registered-${pinUserId}`;
 const workerResults: Promise<string>[] = [];
 
 // The installed CLI supplies local database connectivity. No credentials or
@@ -41,13 +44,42 @@ async function readRows(sql: string): Promise<Record<string, unknown>[]> {
   return parseLocalSqlRows(await runLocalSql(sql));
 }
 
-async function waitForDatabaseState(application: string, waitEvent: string): Promise<void> {
+async function waitForDatabaseState(applications: string[], waitEvent: string): Promise<void> {
+  const applicationNames = applications.map((application) => `'${application}'`).join(', ');
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const rows = await readRows(`select exists (select 1 from pg_stat_activity
-      where application_name = '${application}' and ${waitEvent}) as waiting;`);
+    const rows = await readRows(`select count(*) = ${applications.length} as waiting from pg_stat_activity
+      where application_name in (${applicationNames}) and ${waitEvent};`);
     if (rows[0]?.waiting === true) return;
   }
-  throw new Error(`Database session did not reach its expected wait state: ${application}`);
+  throw new Error(`Database sessions did not reach their expected wait state: ${applications.join(', ')}`);
+}
+
+async function racePinOperations(first: string, contenders: string[]): Promise<void> {
+  function start(operation: string, application: string, holdLock = false): Promise<Error | null> {
+    const worker = runLocalSql(`do $pin_race$ begin
+      perform set_config('application_name', '${application}', true);
+      ${operation}
+      ${holdLock ? 'perform pg_sleep(15);' : ''}
+    end; $pin_race$;`);
+    workerResults.push(worker);
+    return worker.then(() => null, (error: Error) => error);
+  }
+
+  const firstApplication = `pin_first_${reportId}`;
+  const firstOutcome = start(first, firstApplication, true);
+  await waitForDatabaseState([firstApplication], "wait_event = 'PgSleep'");
+  const applications = contenders.map((_, index) => `pin_wait_${index}_${reportId}`);
+  const outcomes = contenders.map((operation, index) => start(operation, applications[index]));
+  await waitForDatabaseState(applications, "wait_event_type = 'Lock'");
+  for (const outcome of await Promise.all([firstOutcome, ...outcomes])) {
+    assert.equal(outcome, null, 'each concurrent PIN operation must have its expected result');
+  }
+}
+
+function expectPinResult(expression: string, expected: string): string {
+  return `if ${expression} is distinct from ${expected} then
+    raise exception 'Unexpected PIN operation result';
+  end if;`;
 }
 
 try {
@@ -75,7 +107,7 @@ try {
   workerResults.push(firstReview);
   // Attach handlers immediately so an early CLI failure cannot become unhandled.
   const firstOutcome = firstReview.then(() => null, (error: Error) => error);
-  await waitForDatabaseState(firstApplication, "wait_event = 'PgSleep'");
+  await waitForDatabaseState([firstApplication], "wait_event = 'PgSleep'");
 
   const secondReview = runLocalSql(`do $second$ begin
     perform set_config('application_name', '${secondApplication}', true);
@@ -84,7 +116,7 @@ try {
   end; $second$;`);
   workerResults.push(secondReview);
   const secondOutcome = secondReview.then(() => null, (error: Error) => error);
-  await waitForDatabaseState(secondApplication, "wait_event_type = 'Lock'");
+  await waitForDatabaseState([secondApplication], "wait_event_type = 'Lock'");
   assert.equal(await firstOutcome, null, 'first concurrent review must succeed');
   const secondError = await secondOutcome;
   assert.ok(secondError, 'second concurrent review must fail after acquiring the lock');
@@ -92,6 +124,40 @@ try {
   const rows = await readRows(`select count(*)::integer as total from public.incident_cases where source_report_id = '${reportId}';`);
   assert.equal(rows[0]?.total, 1, 'concurrent reviews must create exactly one incident');
   console.log('PASS: second review waits for the row lock, rechecks the outcome, and creates no duplicate incident.');
+
+  const failure = expectPinResult(`public.apply_pin_login_attempt('${attemptPhone}', false, null, null)`, "'applied'");
+  await racePinOperations(failure, [failure, failure, failure, failure]);
+  const attempts = await readRows(`select failed_count, locked_until > clock_timestamp() as locked
+    from public.login_attempts where phone = '${attemptPhone}';`);
+  assert.equal(attempts[0]?.failed_count, 5, 'concurrent PIN failures must both be counted');
+  assert.equal(attempts[0]?.locked, true, 'the fifth failure must establish a lockout');
+  console.log('PASS: concurrent PIN failures are counted and the fifth failure establishes a lockout.');
+
+  await runLocalSql(`do $pin_fixture$ begin
+    insert into auth.users (id, aud, role, email)
+      values ('${pinUserId}', 'authenticated', 'authenticated', '${pinUserId}@example.test');
+    insert into public.profiles (id, phone, last_name, first_name, birth_year, birth_month, barangay, pin_hash)
+      values ('${pinUserId}', '${registeredPhone}', 'Fixture', 'PIN', '1990', 1,
+        (select name from public.barangays where id = '${barangayId}'), 'original-hash');
+  end; $pin_fixture$;`);
+  const reset = expectPinResult(`public.reset_pin_and_clear_attempts('${pinUserId}', '${registeredPhone}', 'reset-hash')`, 'true');
+  const registeredPinAttempt = (matches: boolean, revision: number) =>
+    `public.apply_pin_login_attempt('${registeredPhone}', ${matches}, '${pinUserId}', ${revision})`;
+  await racePinOperations(expectPinResult(registeredPinAttempt(true, 0), "'applied'"), [reset]);
+  await racePinOperations(reset, [expectPinResult(registeredPinAttempt(true, 1), "'stale'")]);
+  const revision = await readRows(`select pin_revision from public.profiles where id = '${pinUserId}';`);
+  assert.equal(revision[0]?.pin_revision, 2, 'both resets must commit a new revision');
+  console.log('PASS: login and PIN reset serialize in both orders, and a stale match is denied.');
+
+  await runLocalSql(`insert into public.login_attempts (phone, failed_count) values ('${registeredPhone}', 4);`);
+  await racePinOperations(expectPinResult(registeredPinAttempt(false, 2), "'applied'"), [
+    expectPinResult(registeredPinAttempt(true, 2), "'locked'"),
+  ]);
+  const registeredAttempts = await readRows(`select failed_count, locked_until > clock_timestamp() as locked
+    from public.login_attempts where phone = '${registeredPhone}';`);
+  assert.equal(registeredAttempts[0]?.failed_count, 5, 'a matching PIN must not clear a lock established first');
+  assert.equal(registeredAttempts[0]?.locked, true, 'the registered account lock must remain active');
+  console.log('PASS: a matching PIN waiting behind the fifth failure cannot clear the lockout.');
 } finally {
   await Promise.allSettled(workerResults);
   try {
@@ -99,6 +165,10 @@ try {
     await runLocalSql(`do $cleanup$ begin
       perform set_config('disasterlink.report_transition', '1', true);
       perform set_config('disasterlink.suppress_flow_notifications', '1', true);
+      delete from public.login_attempts where phone in ('${attemptPhone}', '${registeredPhone}');
+      delete from public.profiles where id = '${pinUserId}';
+      delete from public.app_profiles where id = '${pinUserId}';
+      delete from auth.users where id = '${pinUserId}';
       delete from public.notifications where user_id = '${officerId}' or related_entity_id = '${reportId}';
       delete from public.incident_events where incident_case_id in (select id from public.incident_cases where source_report_id = '${reportId}');
       update public.reports set incident_case_id = null where id = '${reportId}';

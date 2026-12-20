@@ -19,6 +19,7 @@ import WorkflowQueuePicker, { workflowQueueLabel } from './WorkflowQueuePicker';
 import OfficialReportQueueRow from './OfficialReportQueueRow';
 import MdrrmoHeader from './MdrrmoHeader';
 import OfficialReportModal from './OfficialReportModal';
+import { useOfficialDraftField } from '../../context/OfficialPortalContext';
 import { statusLabel } from '../report/ReportDetailCard';
 import type {
   OfficialWorkflowQueue,
@@ -90,7 +91,7 @@ export default function MdrrmoReportsWorkspace({
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterVisible, setFilterVisible] = useState(false);
-  const [reportModalVisible, setReportModalVisible] = useState(false);
+  const [reportModalVisible, setReportModalVisible] = useOfficialDraftField('workspace:reportModalVisible', false);
   const [addMenuVisible, setAddMenuVisible] = useState(false);
   const [previousInitialStatus, setPreviousInitialStatus] = useState(initialStatus);
 

@@ -143,7 +143,7 @@ async function claimSmsSendSlot(
       updated_at: new Date(now).toISOString(),
     });
     if (error) {
-      console.error("official-invite-registration: insert send row failed", error);
+      console.error("official-invite-registration: insert send row failed");
       return {
         allowed: false,
         error: "Unable to send verification code. Please try again.",
@@ -206,7 +206,7 @@ async function claimSmsSendSlot(
   );
 
   if (error) {
-    console.error("official-invite-registration: upsert send row failed", error);
+    console.error("official-invite-registration: upsert send row failed");
     return {
       allowed: false,
       error: "Unable to send verification code. Please try again.",
@@ -296,7 +296,7 @@ async function handleSend(
   });
 
   if (insertError) {
-    console.error("official-invite-registration: challenge insert failed", insertError);
+    console.error("official-invite-registration: challenge insert failed");
     await rollbackSmsSendSlot(client, invite.id, limit.sendCount);
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
@@ -313,7 +313,7 @@ async function handleSend(
   });
 
   if (!sent.ok) {
-    console.error("official-invite-registration: IPROG send failed", sent.status, sent.body);
+    console.error("official-invite-registration: IPROG send failed", sent.status);
     await rollbackSmsSendSlot(client, invite.id, limit.sendCount);
     await client
       .from("official_sms_challenges")
@@ -404,7 +404,7 @@ async function handleVerify(
     .maybeSingle();
 
   if (verifyError) {
-    console.error("official-invite-registration: verify update failed", verifyError);
+    console.error("official-invite-registration: verify update failed");
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
   if (!verifiedChallenge) {
@@ -462,7 +462,7 @@ async function handleRegister(
     .maybeSingle();
 
   if (challengeError) {
-    console.error("official-invite-registration: challenge lookup failed", challengeError);
+    console.error("official-invite-registration: challenge lookup failed");
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
 
@@ -488,10 +488,7 @@ async function handleRegister(
   );
 
   if (conflictError) {
-    console.error(
-      "official-invite-registration: identity check failed",
-      conflictError,
-    );
+    console.error("official-invite-registration: identity check failed");
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 500);
   }
 
@@ -509,7 +506,6 @@ async function handleRegister(
       reason: identity.email_has_active_official
         ? "email_active_official"
         : "email_in_auth_requires_manual_review",
-      inviteId: invite.id,
       requiresManualReview: identity.requires_manual_review === true,
     });
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
@@ -518,7 +514,6 @@ async function handleRegister(
   if (identity.email_active_invite) {
     console.error("official-invite-registration: identity conflict", {
       reason: "email_active_invite",
-      inviteId: invite.id,
     });
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
   }
@@ -528,7 +523,6 @@ async function handleRegister(
       reason: identity.phone_active_official
         ? "phone_active_official"
         : "phone_active_invite",
-      inviteId: invite.id,
     });
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
   }
@@ -545,10 +539,7 @@ async function handleRegister(
     .maybeSingle();
 
   if (latestChallengeError) {
-    console.error(
-      "official-invite-registration: final challenge lookup failed",
-      latestChallengeError,
-    );
+    console.error("official-invite-registration: final challenge lookup failed");
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
 
@@ -578,7 +569,7 @@ async function handleRegister(
   });
 
   if (createError || !created.user) {
-    console.error("official-invite-registration: createUser failed", createError);
+    console.error("official-invite-registration: createUser failed");
     // Generic — do not reveal whether email already exists.
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
   }
@@ -600,10 +591,7 @@ async function handleRegister(
     !isVerifiedSmsChallengeUsable(confirmedChallenge)
   ) {
     if (confirmedChallengeError) {
-      console.error(
-        "official-invite-registration: post-create challenge lookup failed",
-        confirmedChallengeError,
-      );
+      console.error("official-invite-registration: post-create challenge lookup failed");
     }
     await client.auth.admin.deleteUser(userId);
     if (confirmedChallengeError) {
@@ -635,7 +623,7 @@ async function handleRegister(
   });
 
   if (profileError) {
-    console.error("official-invite-registration: profile insert failed", profileError);
+    console.error("official-invite-registration: profile insert failed");
     // Compensate: remove the Auth user if profile creation fails.
     await client.auth.admin.deleteUser(userId);
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 500);
@@ -661,7 +649,7 @@ async function handleRegister(
   if (inviteUpdateError || !markedInvite) {
     console.error(
       "official-invite-registration: invite mark-used failed",
-      inviteUpdateError ?? "already used/revoked",
+      inviteUpdateError ? "update failed" : "already used/revoked",
     );
     await client.from("app_profiles").delete().eq("id", userId);
     await client.auth.admin.deleteUser(userId);

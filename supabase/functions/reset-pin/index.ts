@@ -4,7 +4,6 @@
 import { createClient } from "@supabase/supabase-js";
 import bcrypt from "bcryptjs";
 import { GENERIC_SERVER_ERROR, jsonResponse } from "../_shared/http.ts";
-import { clearLoginAttempts } from "../_shared/login-rate-limit.ts";
 import {
   isValidE164Phone,
   isValidPin,
@@ -95,7 +94,7 @@ Deno.serve(async (req) => {
   const authPhone = user.phone ? normalizePhilippinePhone(user.phone) : "";
   const bodyPhone = normalizePhilippinePhone(phone);
   if (!authPhone || authPhone !== bodyPhone) {
-    console.warn("reset-pin: phone mismatch for user", user.id);
+    console.warn("reset-pin: verified phone mismatch");
     return jsonResponse({ error: PHONE_SESSION_ERROR }, 403);
   }
 
@@ -103,31 +102,18 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  // Only registered accounts have a profile row to update.
-  const { data: profile } = await adminClient
-    .from("profiles")
-    .select("id")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  if (!profile) {
-    return jsonResponse({ error: GENERIC_RESET_ERROR }, 400);
-  }
-
-  const pinHash = bcrypt.hashSync(pin, BCRYPT_ROUNDS);
-
-  const { error: updateError } = await adminClient
-    .from("profiles")
-    .update({ pin_hash: pinHash })
-    .eq("id", user.id);
-
-  if (updateError) {
-    console.error("reset-pin: pin_hash update failed", updateError.message);
+  try {
+    const { data, error } = await adminClient.rpc("reset_pin_and_clear_attempts", {
+      p_user_id: user.id,
+      p_phone: bodyPhone,
+      p_pin_hash: bcrypt.hashSync(pin, BCRYPT_ROUNDS),
+    });
+    if (error || typeof data !== "boolean") throw new Error("Could not apply PIN reset");
+    if (!data) return jsonResponse({ error: GENERIC_RESET_ERROR }, 400);
+  } catch {
+    console.error("reset-pin: PIN reset unavailable");
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
-
-  // A successful reset should clear any prior lockout so the user can log in.
-  await clearLoginAttempts(adminClient, bodyPhone);
 
   return jsonResponse({ success: true }, 200);
 });

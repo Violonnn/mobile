@@ -1,9 +1,6 @@
 import type { SupabaseFunctionClient } from "./supabase-client.ts";
 
-/** After this many wrong PINs, the phone number is temporarily locked. */
-export const MAX_FAILED_PIN_ATTEMPTS = 5;
-
-/** How long a lockout lasts after too many failed PIN attempts. */
+/** Keep the login message aligned with the duration in apply_pin_login_attempt. */
 export const LOCKOUT_MINUTES = 15;
 
 /**
@@ -14,49 +11,35 @@ export async function isPhoneLockedOut(
   adminClient: SupabaseFunctionClient,
   phone: string,
 ): Promise<boolean> {
-  const { data } = await adminClient
+  const { data, error } = await adminClient
     .from("login_attempts")
     .select("locked_until")
     .eq("phone", phone)
     .maybeSingle();
 
+  if (error) throw new Error("Could not read PIN attempt state");
   if (!data?.locked_until) return false;
 
-  return new Date(data.locked_until) > new Date();
+  const lockedUntil = Date.parse(data.locked_until);
+  if (!Number.isFinite(lockedUntil)) throw new Error("Invalid PIN lock expiry");
+  return lockedUntil > Date.now();
 }
 
-/** Record a failed PIN attempt and lock the phone when the limit is reached. */
-export async function recordFailedPinAttempt(
+/** Apply the result only for the verified credential revision on an unlocked phone. */
+export async function applyPinLoginAttempt(
   adminClient: SupabaseFunctionClient,
   phone: string,
-): Promise<void> {
-  const { data: existing } = await adminClient
-    .from("login_attempts")
-    .select("failed_count")
-    .eq("phone", phone)
-    .maybeSingle();
-
-  const nextCount = (existing?.failed_count ?? 0) + 1;
-  const lockedUntil =
-    nextCount >= MAX_FAILED_PIN_ATTEMPTS
-      ? new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000).toISOString()
-      : null;
-
-  await adminClient.from("login_attempts").upsert(
-    {
-      phone,
-      failed_count: nextCount,
-      locked_until: lockedUntil,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "phone" },
-  );
-}
-
-/** Clear counters after a successful PIN login. */
-export async function clearLoginAttempts(
-  adminClient: SupabaseFunctionClient,
-  phone: string,
-): Promise<void> {
-  await adminClient.from("login_attempts").delete().eq("phone", phone);
+  pinMatches: boolean,
+  profile: { id: string; pin_revision: number } | null,
+): Promise<"applied" | "locked" | "stale"> {
+  const { data, error } = await adminClient.rpc("apply_pin_login_attempt", {
+    p_phone: phone,
+    p_pin_matches: pinMatches,
+    p_profile_id: profile?.id ?? null,
+    p_pin_revision: profile?.pin_revision ?? null,
+  });
+  if (error || (data !== "applied" && data !== "locked" && data !== "stale")) {
+    throw new Error("Could not apply PIN attempt");
+  }
+  return data;
 }

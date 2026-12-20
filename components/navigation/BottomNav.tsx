@@ -28,7 +28,6 @@ import {
   flushReportQueue,
   onReportQueueChange,
 } from '../../lib/reportQueueFlush';
-import ReportModal from '../ui/ReportModal';
 
 type IoniconName = keyof typeof Ionicons.glyphMap;
 type ReportDeliveryState = 'idle' | 'sending' | 'not-sent';
@@ -189,11 +188,12 @@ const ReportButton = memo(function ReportButton({
   );
 });
 
-export default function BottomNav({ state, emitter, navigateToTab }: BottomTabBarProps) {
+export default function BottomNav({
+  state, emitter, navigateToTab, ownerId, onReportPress,
+}: BottomTabBarProps & { ownerId: string; onReportPress: () => void }) {
   const insets = useSafeAreaInsets();
   const barHeight = navMetrics.barHeight;
   const currentRouteName = state.routes[state.index]?.name;
-  const [reportOpen, setReportOpen] = useState(false);
   const [reportDeliveryState, setReportDeliveryState] =
     useState<ReportDeliveryState>('idle');
 
@@ -201,7 +201,7 @@ export default function BottomNav({ state, emitter, navigateToTab }: BottomTabBa
     let active = true;
 
     const refreshDeliveryState = async () => {
-      const pendingReports = await getPendingReports();
+      const pendingReports = await getPendingReports(ownerId);
       if (!active) return;
 
       const hasUnsentReport = pendingReports.some(
@@ -225,7 +225,7 @@ export default function BottomNav({ state, emitter, navigateToTab }: BottomTabBa
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [ownerId]);
 
   const navigateTo = useCallback(
     (routeName: string) => {
@@ -248,25 +248,11 @@ export default function BottomNav({ state, emitter, navigateToTab }: BottomTabBa
 
   const handleReportPress = useCallback(() => {
     triggerHaptic();
-    if (reportOpen) return;
     if (reportDeliveryState !== 'idle') {
-      void flushReportQueue();
+      void flushReportQueue(ownerId);
     }
-    setReportOpen(true);
-  }, [reportDeliveryState, reportOpen]);
-
-  const handleReportClose = useCallback(() => {
-    setReportOpen(false);
-  }, []);
-
-  const handleReportSubmitted = useCallback(() => {
-    // Always jump to Map so the new pin is visible (even if already on Map).
-    triggerHaptic();
-    const target = state.routes.find((r) => r.name === 'map');
-    if (target) {
-      navigateToTab(target.key);
-    }
-  }, [navigateToTab, state.routes]);
+    onReportPress();
+  }, [ownerId, reportDeliveryState, onReportPress]);
 
   return (
     <>
@@ -315,11 +301,6 @@ export default function BottomNav({ state, emitter, navigateToTab }: BottomTabBa
         </View>
       </View>
 
-      <ReportModal
-        visible={reportOpen}
-        onClose={handleReportClose}
-        onSubmitted={handleReportSubmitted}
-      />
     </>
   );
 }

@@ -378,7 +378,9 @@ export async function fetchMapReports(options?: {
   reports: MapReportMarker[];
   error: string | null;
 }> {
-  const session = options?.ownOnly ? await getActiveSession() : null;
+  const session = options?.ownOnly || options?.includePending !== false
+    ? await getActiveSession()
+    : null;
   if (options?.ownOnly && !session?.user.id) return { reports: [], error: 'Sign in to view your reports.' };
   const fetchRows = async (selectFields: string) => {
     const rows: Record<string, unknown>[] = [];
@@ -581,12 +583,15 @@ export async function fetchMapReports(options?: {
   }));
 
   let pendingMarkers: MapReportMarker[] = [];
-  if (options?.includePending !== false) {
+  if (options?.includePending !== false && session?.user.id) {
     // Only resident-facing maps use the device-local upload queue. Official
     // maps show database-authorized records exclusively.
-    const pending = await getPendingReports();
+    const ownerId = session.user.id;
+    const pending = await getPendingReports(ownerId);
     const serverIds = new Set(serverReports.map((r) => r.id));
-    const { profile } = await fetchMyProfile();
+    const { profile: loadedProfile } = await fetchMyProfile();
+    if ((await getActiveSession())?.user.id !== ownerId) return { reports: [], error: null };
+    const profile = loadedProfile?.id === ownerId ? loadedProfile : null;
     pendingMarkers = pending
       .filter((queued) => !queued.terminalErrorCode)
       .filter((queued) => !serverIds.has(queued.id))
@@ -608,7 +613,7 @@ export async function fetchMapReports(options?: {
         created_at: queued.createdAt,
         latestActivityAt: queued.createdAt,
         reporter: {
-          id: profile?.id ?? '',
+          id: ownerId,
           firstName: profile?.first_name?.trim() || 'Resident',
           lastName: profile?.last_name?.trim() || '',
           middleName: profile?.middle_name?.trim() || null,
@@ -813,6 +818,7 @@ export async function fetchMapReportById(
  * required; description is required.
  */
 export async function enqueueResidentReport(
+  ownerId: string,
   input: SubmitReportInput,
 ): Promise<{ reportId: string | null; error: string | null }> {
   const title = input.title.trim();
@@ -841,6 +847,9 @@ export async function enqueueResidentReport(
   if (!session?.user?.id) {
     return { reportId: null, error: 'Sign in to submit a report.' };
   }
+  if (session.user.id !== ownerId) {
+    return { reportId: null, error: 'Your account changed. Open the report form again.' };
+  }
 
   // Fold the optional user location note into the stored address_text so it
   // lands in the reports table alongside the geocoded label.
@@ -859,7 +868,7 @@ export async function enqueueResidentReport(
   }));
 
   try {
-    await enqueueReport({
+    await enqueueReport(ownerId, {
       id: reportId,
       title,
       description,
@@ -883,7 +892,7 @@ export async function enqueueResidentReport(
 
   // Let the map show a pending pin immediately, then upload in the background.
   notifyReportQueueChange();
-  void flushReportQueue();
+  void flushReportQueue(ownerId);
 
   return { reportId, error: null };
 }

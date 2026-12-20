@@ -6,6 +6,7 @@ import {
 } from './edgeFunctionErrors';
 import { isValidName, normalizeName } from './validation/name';
 import { formatInviteKind, type InviteRole, type ValidatedInvite } from './invites';
+import { isAuthorizationFailure } from './adminInvitePolicy';
 
 export const OFFICIAL_PASSWORD_MIN_LENGTH = 12;
 
@@ -293,13 +294,15 @@ export async function registerOfficialAccount(input: {
   };
 }
 
-export async function fetchActiveOfficialAccess(): Promise<{
+export async function fetchActiveOfficialAccess(signal?: AbortSignal): Promise<{
   scope: OfficialAccessScope | null;
   error: string | null;
+  denied?: boolean;
 }> {
-  const { data, error } = await supabase.rpc('check_active_official_access');
+  const query = supabase.rpc('check_active_official_access');
+  const { data, error, status } = await (signal ? query.abortSignal(signal) : query);
   if (error) {
-    return { scope: null, error: GENERIC_ACCESS_ERROR };
+    return { scope: null, error: GENERIC_ACCESS_ERROR, denied: isAuthorizationFailure(error.code, status) };
   }
 
   const row = Array.isArray(data) ? data[0] : null;

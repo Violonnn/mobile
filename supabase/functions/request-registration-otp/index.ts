@@ -74,8 +74,6 @@ async function sendOtpSms(
   shouldCreateUser: boolean,
   limitResult: AllowedSend,
 ): Promise<{ ok: true } | { ok: false; response: Response }> {
-  console.log("attempting signInWithOtp for phone:", phone.slice(0, 6) + "****");
-
   const { error: otpError } = await adminClient.auth.signInWithOtp({
     phone,
     options: {
@@ -88,11 +86,7 @@ async function sendOtpSms(
     return { ok: true };
   }
 
-  console.error("request-registration-otp: signInWithOtp failed", {
-    message: otpError.message,
-    status: otpError.status,
-    name: otpError.name,
-  });
+  console.error("request-registration-otp: signInWithOtp failed", otpError.status);
 
   if (limitResult.sendCount > 0) {
     const { data: record } = await adminClient

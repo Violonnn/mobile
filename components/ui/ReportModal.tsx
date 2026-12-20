@@ -31,7 +31,9 @@ import ReportBarangayPicker from '../report/ReportBarangayPicker';
 import OutsideCoverageNotice from '../report/OutsideCoverageNotice';
 
 type Props = {
+  ownerId: string;
   visible: boolean;
+  accessAllowed?: boolean;
   onClose: () => void;
   onSubmitted?: (reportId: string) => void;
 };
@@ -50,8 +52,8 @@ const STEP_NUMBERS: Record<Exclude<ReportStep, 'success'>, number> = {
   review: 4,
 };
 
-export default function ReportModal({ visible, onClose, onSubmitted }: Props) {
-  const flow = useReportFlow(visible);
+export default function ReportModal({ ownerId, visible, accessAllowed = true, onClose, onSubmitted }: Props) {
+  const flow = useReportFlow(visible, ownerId);
   const { height, fontScale } = useWindowDimensions();
   const destinationBarangayName = flow.barangays.find(
     (barangay) => barangay.id === flow.selectedBarangayId,
@@ -111,7 +113,7 @@ export default function ReportModal({ visible, onClose, onSubmitted }: Props) {
     }
   }, [flow.step, flow.queuedReportId]);
 
-  if (!visible) {
+  if (!visible || !accessAllowed) {
     return null;
   }
 

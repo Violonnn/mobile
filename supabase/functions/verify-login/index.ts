@@ -5,10 +5,9 @@ import { createClient } from "@supabase/supabase-js";
 import bcrypt from "bcryptjs";
 import { GENERIC_SERVER_ERROR, jsonResponse } from "../_shared/http.ts";
 import {
-  clearLoginAttempts,
+  applyPinLoginAttempt,
   isPhoneLockedOut,
   LOCKOUT_MINUTES,
-  recordFailedPinAttempt,
 } from "../_shared/login-rate-limit.ts";
 import { loginEmailForUserId } from "../_shared/login-email.ts";
 import {
@@ -75,32 +74,42 @@ Deno.serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  if (await isPhoneLockedOut(adminClient, phone)) {
-    return jsonResponse({ error: LOCKOUT_ERROR }, 429);
+  let userId: string;
+  let pinRevision: number;
+  try {
+    if (await isPhoneLockedOut(adminClient, phone)) {
+      return jsonResponse({ error: LOCKOUT_ERROR }, 429);
+    }
+
+    const { data: profile, error } = await adminClient
+      .from("profiles")
+      .select("id, pin_hash, pin_revision")
+      .eq("phone", phone)
+      .maybeSingle();
+    if (error) throw new Error("Could not read PIN profile");
+
+    const hashToCompare = profile?.pin_hash ?? DUMMY_PIN_HASH;
+    const pinMatches = bcrypt.compareSync(pin, hashToCompare);
+    const outcome = await applyPinLoginAttempt(adminClient, phone, Boolean(profile && pinMatches), profile);
+    if (outcome === "locked") {
+      return jsonResponse({ error: LOCKOUT_ERROR }, 429);
+    }
+    if (outcome === "stale" || !profile || !pinMatches) {
+      return jsonResponse({ error: GENERIC_LOGIN_ERROR }, 401);
+    }
+    userId = profile.id;
+    pinRevision = profile.pin_revision;
+  } catch {
+    console.error("verify-login: PIN verification unavailable");
+    return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
-
-  const { data: profile } = await adminClient
-    .from("profiles")
-    .select("id, pin_hash")
-    .eq("phone", phone)
-    .maybeSingle();
-
-  const hashToCompare = profile?.pin_hash ?? DUMMY_PIN_HASH;
-  const pinMatches = bcrypt.compareSync(pin, hashToCompare);
-
-  if (!profile || !pinMatches) {
-    await recordFailedPinAttempt(adminClient, phone);
-    return jsonResponse({ error: GENERIC_LOGIN_ERROR }, 401);
-  }
-
-  await clearLoginAttempts(adminClient, phone);
 
   // Supabase generateLink is email-based. We set a hidden login email at registration.
-  const loginEmail = loginEmailForUserId(profile.id);
-  const { data: authUser } = await adminClient.auth.admin.getUserById(profile.id);
+  const loginEmail = loginEmailForUserId(userId);
+  const { data: authUser } = await adminClient.auth.admin.getUserById(userId);
 
   if (!authUser.user?.email) {
-    await adminClient.auth.admin.updateUserById(profile.id, {
+    await adminClient.auth.admin.updateUserById(userId, {
       email: loginEmail,
       email_confirm: true,
     });
@@ -115,7 +124,22 @@ Deno.serve(async (req) => {
 
   const tokenHash = linkData?.properties?.hashed_token;
   if (linkError || !tokenHash) {
-    console.error("verify-login: generateLink failed", linkError?.message);
+    console.error("verify-login: generateLink failed");
+    return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
+  }
+
+  // Auth link generation is outside the attempt transaction. Recheck before returning the token.
+  try {
+    const { data, error } = await adminClient.from("profiles")
+      .select("pin_revision")
+      .eq("id", userId)
+      .maybeSingle();
+    if (error) throw new Error("Could not recheck PIN revision");
+    if (!data || data.pin_revision !== pinRevision) {
+      return jsonResponse({ error: GENERIC_LOGIN_ERROR }, 401);
+    }
+  } catch {
+    console.error("verify-login: PIN revision unavailable");
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
 

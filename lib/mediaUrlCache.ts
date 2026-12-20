@@ -12,6 +12,7 @@ type CachedSignedUrl = {
 };
 
 const signedUrlCache = new Map<string, CachedSignedUrl>();
+let cacheGeneration = 0;
 
 export { buildMediaCacheKey } from './mediaPolicy';
 
@@ -58,9 +59,13 @@ export async function resolveSignedMediaUrls(params: {
 
   if (missingPaths.length === 0) return { urls, error: null };
 
+  const generation = cacheGeneration;
   const { data, error } = await supabase.storage
     .from(params.bucket)
     .createSignedUrls(missingPaths, signedUrlLifetimeSeconds);
+  if (generation !== cacheGeneration) {
+    return { urls: new Map(), error: 'Media access changed. Refresh to try again.' };
+  }
 
   const isPublicPhotoVariant = params.variant.startsWith('public-photo');
   if (error && !isPublicPhotoVariant) return { urls, error: error.message };
@@ -99,5 +104,6 @@ export async function resolveSignedMediaUrls(params: {
 
 /** Signed URLs are temporary credentials and must not survive sign-out. */
 export function clearSignedMediaUrlCache(): void {
+  cacheGeneration += 1;
   signedUrlCache.clear();
 }

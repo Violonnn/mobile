@@ -3,7 +3,8 @@ import type { CapturedMedia } from './reportMedia';
 import type { GpsPosition } from './location';
 import type { IncidentType } from './incidentTypes';
 
-const QUEUE_KEY = 'disasterlink.reportQueue.v1';
+// Older rows without an owner stay on disk for verified recovery.
+const OWNER_QUEUE_PREFIX = 'disasterlink.reportQueue.v2.';
 
 // Serialize read-modify-write operations so uploads and delivery checks cannot
 // accidentally overwrite each other's newer queue state.
@@ -53,27 +54,79 @@ export type QueuedReport = {
   terminalErrorCode?: 'outside_coverage';
 };
 
-async function readAll(): Promise<QueuedReport[]> {
-  try {
-    const raw = await AsyncStorage.getItem(QUEUE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as QueuedReport[]) : [];
-  } catch {
-    return [];
-  }
+type OwnedQueuedReport = QueuedReport & { readonly ownerId: string };
+type DeliveryPatch = Pick<QueuedReport, 'deliveryDelayedAt' | 'lastError' | 'terminalErrorCode'>;
+const DELIVERY_FIELDS = new Set<string>(['deliveryDelayedAt', 'lastError', 'terminalErrorCode']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function writeAll(reports: QueuedReport[]): Promise<void> {
-  await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(reports));
+function isPosition(value: unknown): boolean {
+  return isRecord(value) &&
+    Number.isFinite(value.latitude) && Number.isFinite(value.longitude) &&
+    (value.accuracyMeters === null || Number.isFinite(value.accuracyMeters));
+}
+
+function isQueuedMedia(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const { id, type, localUri, mimeType, extension, durationSeconds, uploadStatus, storagePath } = value;
+  return typeof id === 'string' && id.length > 0 &&
+    (type === 'photo' || type === 'video') &&
+    typeof localUri === 'string' && localUri.length > 0 &&
+    typeof mimeType === 'string' && typeof extension === 'string' &&
+    (durationSeconds === null || Number.isFinite(durationSeconds)) &&
+    (uploadStatus === 'pending' || (uploadStatus === 'uploaded' && typeof storagePath === 'string' && storagePath.length > 0)) &&
+    [storagePath, value.displayLocalUri, value.thumbnailLocalUri]
+      .every((field) => field === undefined || typeof field === 'string') &&
+    [value.displayStoragePath, value.thumbnailStoragePath]
+      .every((field) => field == null || typeof field === 'string') &&
+    [value.fileSizeBytes, value.width, value.height, value.displayFileSizeBytes,
+      value.displayWidth, value.displayHeight, value.thumbnailFileSizeBytes,
+      value.thumbnailWidth, value.thumbnailHeight]
+      .every((field) => field === undefined || Number.isFinite(field));
+}
+
+function isOwnedReport(value: unknown, ownerId: string): value is OwnedQueuedReport {
+  if (!isRecord(value)) return false;
+  const { id, title, description, position, devicePosition, media, status, createdAt, terminalErrorCode } = value;
+  return ownerId.length > 0 && value.ownerId === ownerId &&
+    typeof id === 'string' && id.length > 0 &&
+    typeof title === 'string' && typeof description === 'string' &&
+    (status === 'pending' || status === 'synced') &&
+    typeof createdAt === 'string' &&
+    isPosition(position) && (devicePosition === undefined || isPosition(devicePosition)) &&
+    Array.isArray(media) && media.every(isQueuedMedia) &&
+    (terminalErrorCode === undefined || terminalErrorCode === 'outside_coverage') &&
+    [value.incidentType, value.incidentTypeOther, value.addressText, value.barangayId,
+      value.syncedAt, value.deliveryDelayedAt, value.lastError]
+      .every((field) => field === undefined || typeof field === 'string') &&
+    [value.showReporterName, value.showReporterAvatar, value.allowExactLocation]
+      .every((field) => field === undefined || typeof field === 'boolean');
+}
+
+function requireOwnedQueue(value: unknown, ownerId: string): OwnedQueuedReport[] {
+  // A partial rewrite could erase evidence needed to recover a damaged row.
+  if (!Array.isArray(value) || !value.every((report) => isOwnedReport(report, ownerId))) {
+    throw new Error('Could not verify the saved report queue.');
+  }
+  return value;
+}
+
+async function readAll(ownerId: string): Promise<OwnedQueuedReport[]> {
+  const raw = await AsyncStorage.getItem(OWNER_QUEUE_PREFIX + ownerId);
+  if (raw === null) return [];
+  return requireOwnedQueue(JSON.parse(raw), ownerId);
 }
 
 async function mutateReports(
-  createNextReports: (reports: QueuedReport[]) => QueuedReport[],
+  ownerId: string,
+  createNextReports: (reports: OwnedQueuedReport[]) => OwnedQueuedReport[],
 ): Promise<void> {
   const operation = mutationChain.then(async () => {
-    const reports = await readAll();
-    await writeAll(createNextReports(reports));
+    const reports = await readAll(ownerId);
+    const next = requireOwnedQueue(createNextReports(reports), ownerId);
+    await AsyncStorage.setItem(OWNER_QUEUE_PREFIX + ownerId, JSON.stringify(next));
   });
 
   // Keep future mutations usable even if this particular operation fails.
@@ -82,17 +135,17 @@ async function mutateReports(
 }
 
 /** Persist a freshly submitted report at the front of the queue. */
-export async function enqueueReport(report: QueuedReport): Promise<void> {
-  await mutateReports((reports) => {
+export async function enqueueReport(ownerId: string, report: QueuedReport): Promise<void> {
+  await mutateReports(ownerId, (reports) => {
     const withoutDuplicate = reports.filter((item) => item.id !== report.id);
-    return [report, ...withoutDuplicate];
+    return [{ ...report, ownerId }, ...withoutDuplicate];
   });
 }
 
 /** All reports still waiting to sync (oldest first for FIFO flushing). */
-export async function getPendingReports(): Promise<QueuedReport[]> {
+export async function getPendingReports(ownerId: string): Promise<QueuedReport[]> {
   await mutationChain;
-  const reports = await readAll();
+  const reports = await readAll(ownerId).catch(() => []);
   return reports
     .filter((r) => r.status === 'pending')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -100,19 +153,24 @@ export async function getPendingReports(): Promise<QueuedReport[]> {
 
 /** Look up a single queued report by id. */
 export async function getQueuedReport(
+  ownerId: string,
   id: string,
 ): Promise<QueuedReport | null> {
   await mutationChain;
-  const reports = await readAll();
+  const reports = await readAll(ownerId).catch(() => []);
   return reports.find((r) => r.id === id) ?? null;
 }
 
-/** Merge partial changes into a queued report (upload state, status, errors). */
+/** Update delivery feedback while keeping report identity and receipt immutable. */
 export async function updateQueuedReport(
+  ownerId: string,
   id: string,
-  patch: Partial<QueuedReport>,
+  patch: DeliveryPatch,
 ): Promise<void> {
-  await mutateReports((reports) =>
+  if ('id' in patch || 'ownerId' in patch || Object.keys(patch).some((key) => !DELIVERY_FIELDS.has(key))) {
+    throw new Error('Invalid queued report delivery update.');
+  }
+  await mutateReports(ownerId, (reports) =>
     reports.map((report) =>
       report.id === id ? { ...report, ...patch } : report,
     ),
@@ -121,12 +179,13 @@ export async function updateQueuedReport(
 
 /** Mark a pending report delayed without racing a completed delivery update. */
 export async function markQueuedReportDeliveryDelayed(
+  ownerId: string,
   id: string,
   delayedAt: string,
 ): Promise<boolean> {
   let didChange = false;
 
-  await mutateReports((reports) =>
+  await mutateReports(ownerId, (reports) =>
     reports.map((report) => {
       if (
         report.id !== id ||
@@ -149,12 +208,13 @@ export async function markQueuedReportDeliveryDelayed(
 
 /** Mark sent only after the complete report submission is confirmed. */
 export async function markQueuedReportSynced(
+  ownerId: string,
   id: string,
   syncedAt: string,
 ): Promise<boolean> {
   let didChange = false;
 
-  await mutateReports((reports) =>
+  await mutateReports(ownerId, (reports) =>
     reports.map((report) => {
       if (report.id !== id || report.status === 'synced') return report;
 
@@ -174,6 +234,7 @@ export async function markQueuedReportSynced(
 
 /** Record that one media item finished uploading so retries skip it. */
 export async function markMediaUploaded(
+  ownerId: string,
   reportId: string,
   mediaId: string,
   paths: {
@@ -182,7 +243,7 @@ export async function markMediaUploaded(
     thumbnailStoragePath: string | null;
   },
 ): Promise<void> {
-  await mutateReports((reports) =>
+  await mutateReports(ownerId, (reports) =>
     reports.map((report) => {
       if (report.id !== reportId) return report;
       return {
@@ -202,15 +263,15 @@ export async function markMediaUploaded(
 }
 
 /** Drop a report from the queue once it is confirmed synced/removed. */
-export async function removeQueuedReport(id: string): Promise<void> {
-  await mutateReports((reports) =>
+export async function removeQueuedReport(ownerId: string, id: string): Promise<void> {
+  await mutateReports(ownerId, (reports) =>
     reports.filter((report) => report.id !== id),
   );
 }
 
 /** Keep every pending report and limit completed local history. */
-export async function pruneSyncedReportHistory(maxSyncedRows = 20): Promise<void> {
-  await mutateReports((reports) => {
+export async function pruneSyncedReportHistory(ownerId: string, maxSyncedRows = 20): Promise<void> {
+  await mutateReports(ownerId, (reports) => {
     const pending = reports.filter((report) => report.status === 'pending');
     const synced = reports
       .filter((report) => report.status === 'synced')

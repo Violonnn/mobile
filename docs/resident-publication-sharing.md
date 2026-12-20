@@ -120,8 +120,10 @@ and hosted verification status must be recorded separately from this decision.
   shared, while each public report keeps its own source title/description and
   reviewed disclosures.
 - Residents control whether their identity/profile picture and exact submitted
-  location may appear publicly. Sharing is off by default. Officials cannot
-  override a resident's refusal to share either item.
+  location may appear publicly. For new reports, both “Name & profile picture”
+  and “Exact incident location” start on. Residents can switch either off
+  before submission. Officials cannot override a refusal. Submission alone
+  does not publish a report.
 - Existing reports receive no automatic opt-in. Their current protected public
   incident information can remain available; exposing additional personal
   information requires the owner's choice and an official publication review.

@@ -37,6 +37,12 @@ type CachedOfficialReportDetail = {
 // Official report data stays only in memory. The key prevents one official's
 // cached report from appearing under another official's role or barangay scope.
 const officialDetailCache = new Map<string, CachedOfficialReportDetail>();
+let detailCacheGeneration = 0;
+
+export function clearOfficialReportDetailCache(): void {
+  detailCacheGeneration += 1;
+  officialDetailCache.clear();
+}
 
 function getOfficialDetailCacheKey(
   scope: OfficialAccessScope | null,
@@ -271,9 +277,10 @@ export function useOfficialReportDetail(
       return;
     }
 
+    const cacheGeneration = detailCacheGeneration;
     try {
       const result = await fetchOfficialReportDetail(reportId, scope);
-      if (sequence !== detailLoadSequence.current) return;
+      if (sequence !== detailLoadSequence.current || cacheGeneration !== detailCacheGeneration) return;
       if (result.detail) cacheOfficialReportDetail(scope, result.detail);
       else invalidateOfficialReportDetailCache(scope, reportId);
       setDetail(result.detail);

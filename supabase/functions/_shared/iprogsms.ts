@@ -21,27 +21,15 @@ function getApiToken(): string | null {
   return Deno.env.get("IPROG_SMS_API_TOKEN")?.trim() || null;
 }
 
-function parseErrorBody(body: string): string {
-  try {
-    const parsed = JSON.parse(body) as { message?: string; error?: string };
-    if (typeof parsed.error === "string") return parsed.error;
-    if (typeof parsed.message === "string") return parsed.message;
-  } catch {
-    // plain text body
-  }
-  return body;
-}
-
 export async function sendIprogSms(
   options: IprogSmsSendOptions,
-): Promise<{ ok: true } | { ok: false; status: number; body: string }> {
+): Promise<{ ok: true } | { ok: false; status: number }> {
   const apiToken = getApiToken();
   if (!apiToken) {
     console.error("IPROG config missing: IPROG_SMS_API_TOKEN");
     return {
       ok: false,
       status: 500,
-      body: "IPROG_SMS_API_TOKEN is not configured",
     };
   }
 
@@ -54,9 +42,8 @@ export async function sendIprogSms(
     message: options.message.slice(0, 160),
   };
 
-  console.log("IPROG request to", options.phoneNumber.replace(/\d(?=\d{4})/g, "*"));
-
   let response: Response;
+  let body: string;
   try {
     response = await fetch(IPROG_API_URL, {
       method: "POST",
@@ -67,13 +54,13 @@ export async function sendIprogSms(
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(IPROG_FETCH_TIMEOUT_MS),
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "IPROG request failed";
-    console.error("IPROG fetch error:", message);
-    return { ok: false, status: 504, body: message };
+    // The request can still fail while reading the body after headers arrive.
+    body = await response.text();
+  } catch {
+    console.error("IPROG request failed");
+    return { ok: false, status: 504 };
   }
 
-  const body = await response.text();
   console.log("IPROG response status:", response.status);
 
   let parsed: IprogSendResponse | null = null;
@@ -86,23 +73,18 @@ export async function sendIprogSms(
   // Confirmed error shape (documented for content-validation, integer status):
   // { "status": 500, "message": "Invalid Token" }
   if (parsed?.status === 500 && parsed.message) {
-    console.error("IPROG rejected request:", parsed.message);
-    return { ok: false, status: 500, body: parsed.message };
+    console.error("IPROG rejected request");
+    return { ok: false, status: 500 };
   }
 
   // Documented success: HTTP 2xx, integer status 200, and a message_id.
   if (response.ok && parsed?.status === 200 && parsed.message_id) {
-    console.log("IPROG send accepted:", parsed.message_id);
+    console.log("IPROG send accepted");
     return { ok: true };
   }
 
-  // TODO: Confirm error shapes for the send endpoint against the live API
-  // (insufficient credits, invalid/malformed phone_number, and any other
-  // failure). These are NOT documented by IPROG — run a deliberate failing
-  // request, log the raw body below, and add specific handling once known.
-  const errorText = parseErrorBody(body);
-  console.error("IPROG send failed (unconfirmed error shape):", response.status, errorText);
-  return { ok: false, status: response.status || 502, body: errorText };
+  console.error("IPROG send failed (unrecognized response):", response.status);
+  return { ok: false, status: response.status || 502 };
 }
 
 export function buildOtpMessage(otp: string): string {

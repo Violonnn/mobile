@@ -13,19 +13,20 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter, type Href } from 'expo-router';
+import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { officialStyles as styles } from '../../styles/screens/official.styles';
 import { colors } from '../../styles/theme';
 import { goBackOrReplace } from '../../lib/navigation';
 import { OfficialShellSkeleton } from '../../components/ui/OfficialScreenSkeletons';
-import { useOfficialPortal } from '../../context/OfficialPortalContext';
+import { useOfficialDraftField, useOfficialPortal } from '../../context/OfficialPortalContext';
 import LocationStep from '../../components/report/LocationStep';
 import AttachmentsStep from '../../components/report/AttachmentsStep';
 import DetailsStep from '../../components/report/DetailsStep';
 import ReportLocationPicker from '../../components/report/ReportLocationPicker';
 import {
+  createLocationRequestTracker,
   getCurrentGpsWithAddress,
   isLowConfidenceLocation,
   resolveReadableAddress,
@@ -58,44 +59,48 @@ export function OfficialReportForm({
   onSubmitted?: () => void;
 }) {
   const router = useRouter();
-  const { scope, officialKind, loading: scopeLoading } = useOfficialPortal();
+  const { scope, officialKind, loading: scopeLoading, draft } = useOfficialPortal();
+  const slot = onClose ? 'modal' : 'route';
 
-  const [step, setStep] = useState<Step>('location');
-  const [position, setPosition] = useState<GpsPosition | null>(null);
-  const [address, setAddress] = useState<ReadableAddress | null>(null);
-  const [locationLoading, setLocationLoading] = useState(false);
-  const [locationError, setLocationError] = useState<string | null>(null);
-  const [needsConfirmation, setNeedsConfirmation] = useState(false);
-  const [locationConfirmed, setLocationConfirmed] = useState(false);
+  const [step, setStep] = useOfficialDraftField<Step>(`${slot}:step`, 'location');
+  const [position, setPosition] = useOfficialDraftField<GpsPosition | null>(`${slot}:position`, null);
+  const [address, setAddress] = useOfficialDraftField<ReadableAddress | null>(`${slot}:address`, null);
+  const [locationLoading, setLocationLoading] = useOfficialDraftField(`${slot}:locationLoading`, false);
+  const [locationError, setLocationError] = useOfficialDraftField<string | null>(`${slot}:locationError`, null);
+  const [locationRequests] = useOfficialDraftField(`${slot}:locationRequests`, createLocationRequestTracker);
+  const [needsConfirmation, setNeedsConfirmation] = useOfficialDraftField(`${slot}:needsConfirmation`, false);
+  const [locationConfirmed, setLocationConfirmed] = useOfficialDraftField(`${slot}:locationConfirmed`, false);
   const [pickerVisible, setPickerVisible] = useState(false);
 
   const [barangays, setBarangays] = useState<BarangayOption[]>([]);
   const [barangaysLoading, setBarangaysLoading] = useState(false);
   const [barangaysError, setBarangaysError] = useState<string | null>(null);
-  const [selectedBarangayId, setSelectedBarangayId] = useState<string | null>(
+  const [selectedBarangayId, setSelectedBarangayId] = useOfficialDraftField<string | null>(
+    `${slot}:barangay`,
     officialKind === 'BDRRMO' ? scope?.barangay_id ?? null : null,
   );
 
-  const [intakeChannel, setIntakeChannel] = useState<'official_field' | 'hotline_call' | null>(null);
-  const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [locationNote, setLocationNote] = useState('');
-  const [incidentType, setIncidentType] = useState<IncidentType | null>(null);
-  const [incidentTypeOther, setIncidentTypeOther] = useState('');
-  const [media, setMedia] = useState<CapturedMedia[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
-  const [createdReportId, setCreatedReportId] = useState<string | null>(null);
-  const [publicationAcknowledged, setPublicationAcknowledged] = useState(false);
-  const [publicPhotoMediaIds, setPublicPhotoMediaIds] = useState<string[]>([]);
-  const [markIncidentSensitive, setMarkIncidentSensitive] = useState(false);
-  const [sensitivityReason, setSensitivityReason] = useState('');
-  const [publicAvailable, setPublicAvailable] = useState(false);
-  const [publicationStatus, setPublicationStatus] = useState<string | null>(null);
-  const [submissionIdentity, setSubmissionIdentity] = useState(() => ({ reportId: randomUuid(), operationId: randomUuid() }));
-  const [retryOutcome, setRetryOutcome] = useState<'ambiguous' | 'definitive' | null>(null);
+  const [intakeChannel, setIntakeChannel] = useOfficialDraftField<'official_field' | 'hotline_call' | null>(`${slot}:intake`, null);
+  const [title, setTitle] = useOfficialDraftField(`${slot}:title`, '');
+  const [description, setDescription] = useOfficialDraftField(`${slot}:description`, '');
+  const [locationNote, setLocationNote] = useOfficialDraftField(`${slot}:locationNote`, '');
+  const [incidentType, setIncidentType] = useOfficialDraftField<IncidentType | null>(`${slot}:type`, null);
+  const [incidentTypeOther, setIncidentTypeOther] = useOfficialDraftField(`${slot}:otherType`, '');
+  const [media, setMedia] = useOfficialDraftField<CapturedMedia[]>(`${slot}:media`, []);
+  const [error, setError] = useOfficialDraftField<string | null>(`${slot}:error`, null);
+  const [submitting, setSubmitting] = useOfficialDraftField(`${slot}:submitting`, false);
+  const [createdReportId, setCreatedReportId] = useOfficialDraftField<string | null>(`${slot}:createdReportId`, null);
+  const [publicationAcknowledged, setPublicationAcknowledged] = useOfficialDraftField(`${slot}:publicationAcknowledged`, false);
+  const [publicPhotoMediaIds, setPublicPhotoMediaIds] = useOfficialDraftField<string[]>(`${slot}:publicPhotoMediaIds`, []);
+  const [markIncidentSensitive, setMarkIncidentSensitive] = useOfficialDraftField(`${slot}:sensitive`, false);
+  const [sensitivityReason, setSensitivityReason] = useOfficialDraftField(`${slot}:sensitivityReason`, '');
+  const [publicAvailable, setPublicAvailable] = useOfficialDraftField(`${slot}:publicAvailable`, false);
+  const [publicationStatus, setPublicationStatus] = useOfficialDraftField<string | null>(`${slot}:publicationStatus`, null);
+  const [submissionIdentity, setSubmissionIdentity] = useOfficialDraftField(`${slot}:submissionIdentity`, () => ({ reportId: randomUuid(), operationId: randomUuid() }));
+  const [retryOutcome, setRetryOutcome] = useOfficialDraftField<'ambiguous' | 'definitive' | null>(`${slot}:retryOutcome`, null);
 
   const submitLock = useRef(false);
+  const needsInitialLocation = useRef(!position && !locationLoading && step === 'location');
   const isBdrrmo = officialKind === 'BDRRMO';
   const canCreate = officialKind === 'BDRRMO' || officialKind === 'MDRRMO';
   const scopeBarangayId = scope?.barangay_id ?? null;
@@ -126,7 +131,9 @@ export function OfficialReportForm({
   };
 
   function leaveForm() {
+    locationRequests.invalidate();
     media.forEach(deletePersistedReportMedia);
+    draft?.clear(slot);
     if (onClose) {
       onClose();
       return;
@@ -173,6 +180,7 @@ export function OfficialReportForm({
   }, [isBdrrmo, scopeBarangayId, scopeBarangayName]);
 
   const fetchLocation = useCallback(async () => {
+    const request = locationRequests.start();
     setLocationLoading(true);
     setLocationError(null);
     setNeedsConfirmation(false);
@@ -181,6 +189,7 @@ export function OfficialReportForm({
     const { position: gps, address: place, error: gpsError } =
       await getCurrentGpsWithAddress();
 
+    if (!locationRequests.isCurrent(request)) return;
     setLocationLoading(false);
 
     if (!gps) {
@@ -203,13 +212,13 @@ export function OfficialReportForm({
       setLocationConfirmed(true);
       setStep('attachments');
     }
-  }, [isBdrrmo]);
+  }, [isBdrrmo, locationRequests, setAddress, setLocationConfirmed, setLocationError, setLocationLoading, setNeedsConfirmation, setPosition, setSelectedBarangayId, setStep]);
 
   useEffect(() => {
     if (!canCreate) return;
     const initializationTimer = setTimeout(() => {
       void loadBarangays();
-      void fetchLocation();
+      if (needsInitialLocation.current) void fetchLocation();
     }, 0);
     return () => clearTimeout(initializationTimer);
   }, [canCreate, loadBarangays, fetchLocation]);
@@ -235,11 +244,14 @@ export function OfficialReportForm({
   }
 
   async function handleConfirmPicker(nextPosition: GpsPosition) {
+    const request = locationRequests.start();
+    setLocationLoading(false);
     setPosition(nextPosition);
     setNeedsConfirmation(false);
     setLocationConfirmed(true);
     setPickerVisible(false);
     const placeResult = await resolveReadableAddress(nextPosition);
+    if (!locationRequests.isCurrent(request)) return;
     if (placeResult.address) {
       setAddress(placeResult.address);
       if (!isBdrrmo) {
@@ -556,9 +568,11 @@ export function OfficialReportForm({
               {createdReportId ? (
                 <TouchableOpacity
                   style={styles.primaryAction}
-                  onPress={() =>
-                    router.replace(`/official/${createdReportId}` as Href)
-                  }
+                  onPress={() => {
+                    draft?.clear(slot);
+                    onSubmitted?.();
+                    router.replace(`/official/${createdReportId}` as Href);
+                  }}
                   activeOpacity={0.85}
                 >
                   <Text style={styles.primaryActionText}>Open report</Text>
@@ -567,6 +581,7 @@ export function OfficialReportForm({
               <TouchableOpacity
                 style={styles.secondaryAction}
                 onPress={() => {
+                  draft?.clear(slot);
                   if (onSubmitted) {
                     onSubmitted();
                     return;
@@ -595,5 +610,15 @@ export function OfficialReportForm({
 }
 
 export default function OfficialLogIncidentScreen() {
-  return <OfficialReportForm />;
+  const { draft } = useOfficialPortal();
+  const [focusedGeneration, setFocusedGeneration] = useState<number | null>(null);
+
+  // The tab can stay mounted after closing the form. Select the current draft
+  // only on focus so clearing the previous one cannot start GPS in the background.
+  useFocusEffect(useCallback(() => {
+    setFocusedGeneration(draft?.generationFor('route:step') ?? 0);
+    return () => setFocusedGeneration(null);
+  }, [draft]));
+
+  return focusedGeneration === null ? null : <OfficialReportForm key={focusedGeneration} />;
 }

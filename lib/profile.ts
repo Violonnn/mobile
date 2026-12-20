@@ -21,57 +21,78 @@ export type PublicProfile = {
 };
 
 const PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
-let cachedProfile: PublicProfile | null = null;
-let cachedProfileAt = 0;
-let cachedProfileUserId: string | null = null;
-let profileRequest: Promise<{ profile: PublicProfile | null; error: string | null }> | null = null;
-
-export function setCachedMyProfile(profile: PublicProfile | null): void {
-  cachedProfile = profile;
-  cachedProfileAt = profile ? Date.now() : 0;
-  cachedProfileUserId = profile?.id ?? null;
-}
+type ProfileResult = { profile: PublicProfile | null; error: string | null };
+let cacheOwnerId: string | null = null;
+let cacheGeneration = 0;
+let cachedProfile: { profile: PublicProfile; loadedAt: number } | null = null;
+let profileRequest: Promise<ProfileResult> | null = null;
 
 export function clearMyProfileCache(): void {
-  setCachedMyProfile(null);
+  cacheOwnerId = null;
+  cacheGeneration += 1;
+  cachedProfile = null;
+  profileRequest = null;
+}
+
+export function setCachedMyProfile(profile: PublicProfile): void {
+  if (profile.id !== cacheOwnerId) return;
+  // A read started before a local profile update must not overwrite it.
+  cacheGeneration += 1;
+  profileRequest = null;
+  cachedProfile = { profile, loadedAt: Date.now() };
 }
 
 /** Read the logged-in user's profile without ever touching pin_hash. */
-export async function fetchMyProfile(options?: { force?: boolean }): Promise<{
-  profile: PublicProfile | null;
-  error: string | null;
-}> {
-  const { data: sessionData } = await supabase.auth.getSession();
-  const currentUserId = sessionData.session?.user.id ?? null;
-  const cacheIsFresh =
-    cachedProfile &&
-    cachedProfileUserId === currentUserId &&
-    Date.now() - cachedProfileAt < PROFILE_CACHE_TTL_MS;
-  if (!options?.force && cacheIsFresh) {
-    return { profile: cachedProfile, error: null };
+export async function fetchMyProfile(options?: { force?: boolean }): Promise<ProfileResult> {
+  const observedGeneration = cacheGeneration;
+  const { data, error } = await supabase.auth.getSession();
+  if (observedGeneration !== cacheGeneration) {
+    // Parallel calls can observe the same newly established cache owner.
+    if (!data.session?.user.id || data.session.user.id !== cacheOwnerId) return { profile: null, error: null };
+  }
+  if (error) return { profile: null, error: 'Could not verify your profile session.' };
+
+  const ownerId = data.session?.user.id ?? null;
+  if (cacheOwnerId !== ownerId) {
+    clearMyProfileCache();
+    cacheOwnerId = ownerId;
+  }
+  if (!ownerId) return { profile: null, error: null };
+
+  if (!options?.force && cachedProfile && Date.now() - cachedProfile.loadedAt < PROFILE_CACHE_TTL_MS) {
+    return { profile: cachedProfile.profile, error: null };
   }
   if (profileRequest) return profileRequest;
 
-  profileRequest = fetchMyProfileFromServer().finally(() => {
-    profileRequest = null;
+  const generation = cacheGeneration;
+  const request = (async (): Promise<ProfileResult> => {
+    const result = await fetchMyProfileFromServer(ownerId);
+    if (generation !== cacheGeneration) return { profile: null, error: null };
+    const { data: current, error: sessionError } = await supabase.auth.getSession();
+    if (generation !== cacheGeneration || sessionError || current.session?.user.id !== ownerId) {
+      return { profile: null, error: null };
+    }
+    if (result.profile) cachedProfile = { profile: result.profile, loadedAt: Date.now() };
+    return result;
+  })().finally(() => {
+    if (profileRequest === request) profileRequest = null;
   });
-  return profileRequest;
+  profileRequest = request;
+  return request;
 }
 
-async function fetchMyProfileFromServer(): Promise<{
-  profile: PublicProfile | null;
-  error: string | null;
-}> {
+async function fetchMyProfileFromServer(ownerId: string): Promise<ProfileResult> {
   const { data, error } = await supabase
     .from('profiles_public')
     .select('*')
+    .eq('id', ownerId)
     .maybeSingle();
 
   if (error) {
     return { profile: null, error: error.message };
   }
 
-  if (!data) return { profile: null, error: null };
+  if (!data || data.id !== ownerId) return { profile: null, error: null };
 
   const residentProfile = data as Omit<PublicProfile, 'avatar_path'>;
   const { data: sharedProfile, error: sharedProfileError } = await supabase
@@ -80,19 +101,11 @@ async function fetchMyProfileFromServer(): Promise<{
     .eq('id', residentProfile.id)
     .maybeSingle();
 
-  if (sharedProfileError) {
-    // Profile photos are optional during deployment; never hide resident data
-    // just because the new shared avatar column is not available yet.
-    const profile = { ...residentProfile, avatar_path: null };
-    setCachedMyProfile(profile);
-    return { profile, error: null };
-  }
-
   const profile = {
     ...residentProfile,
-    avatar_path: sharedProfile?.avatar_path ? String(sharedProfile.avatar_path) : null,
+    // Keep the profile usable if the optional avatar lookup fails.
+    avatar_path: !sharedProfileError && sharedProfile?.avatar_path ? String(sharedProfile.avatar_path) : null,
   };
-  setCachedMyProfile(profile);
   return { profile, error: null };
 }
 
