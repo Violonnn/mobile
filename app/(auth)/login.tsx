@@ -200,6 +200,7 @@ export default function LoginScreen() {
                     </View>
                   ) : (
                     <TextInput
+                      testID="resident-login-phone"
                       ref={phoneRef}
                       style={styles.phoneInput}
                       value={phoneDigits}
@@ -243,6 +244,7 @@ export default function LoginScreen() {
                       {pinDisplayText}
                     </Text>
                     <TextInput
+                      testID="resident-login-pin"
                       ref={pinRef}
                       style={styles.pinHiddenInput}
                       value={pin}

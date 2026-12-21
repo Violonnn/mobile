@@ -1,0 +1,123 @@
+name: Phase 2 Android flow
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experimental-UIUX]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phase2-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resident-account-switch:
+    name: Resident account isolation on Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      EXPO_NO_DOTENV: '1'
+      EXPO_PUBLIC_DEMO_AUTH_MODE: 'false'
+      MAESTRO_CLI_NO_ANALYTICS: 'true'
+      NODE_OPTIONS: --max-old-space-size=4096
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install from lockfile
+        run: npm ci
+
+      - name: Start disposable Supabase
+        id: supabase
+        timeout-minutes: 12
+        run: npx --no-install supabase start --exclude realtime,studio,mailpit,logflare,vector,postgres-meta,supavisor >/dev/null
+
+      - name: Prepare synthetic accounts and reports
+        run: node scripts/seed-phase2-device-fixtures.ts
+
+      - name: Assemble standalone test APK
+        timeout-minutes: 30
+        run: |
+          npx --no-install expo prebuild --platform android --no-install
+          # Allow HTTP to the runner's disposable API in this generated test APK only.
+          manifest=android/app/src/main/AndroidManifest.xml
+          sed -i 's/<application\b/<application android:usesCleartextTraffic="true"/' "$manifest"
+          grep -q 'android:usesCleartextTraffic="true"' "$manifest"
+          cd android
+          ./gradlew :app:assembleRelease --no-daemon --max-workers=2 -PreactNativeArchitectures=x86_64
+
+      - name: Install Maestro CLI and allow emulator acceleration
+        run: |
+          archive="$RUNNER_TEMP/maestro.zip"
+          curl --fail --silent --show-error --location --retry 3 --max-time 180 \
+            https://github.com/mobile-dev-inc/maestro/releases/download/cli-2.12.1/maestro.zip \
+            --output "$archive"
+          printf '%s  %s\n' '54dbb0716425626604973cbb374c585ca30272375d9ce15177a1152765ddd9d7' "$archive" | sha256sum --check
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          rm "$archive"
+          test -x "$RUNNER_TEMP/maestro/bin/maestro"
+          echo "$RUNNER_TEMP/maestro/bin" >> "$GITHUB_PATH"
+          test -c /dev/kvm
+          sudo chown "$USER" /dev/kvm
+
+      - name: Serve and verify resident PIN login
+        timeout-minutes: 4
+        run: |
+          nohup npx --no-install supabase functions serve > "$RUNNER_TEMP/phase2-edge.log" 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/phase2-edge.pid"
+          for attempt in $(seq 1 75); do
+            status=$(curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' \
+              --request OPTIONS http://127.0.0.1:54321/functions/v1/verify-login || true)
+            if [[ "$status" == '405' ]]; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo 'Disposable resident PIN login endpoint failed readiness.' >&2
+          exit 1
+
+      - name: Exercise resident report access on Android
+        timeout-minutes: 12
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb reverse tcp:54321 tcp:54321
+            adb install android/app/build/outputs/apk/release/app-release.apk
+            maestro --device "$ANDROID_SERIAL" test --format JUNIT --output "$RUNNER_TEMP/phase2-android.xml" -e PHONE_A="$PHASE2_PHONE_A" -e PHONE_B="$PHASE2_PHONE_B" -e PIN="$PHASE2_TEST_PIN" -e REPORT_ID="$PHASE2_REPORT_ID" .maestro/phase2-account-switch.yml
+
+      - name: Publish Android flow result
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2-android-result
+          path: ${{ runner.temp }}/phase2-android.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Stop disposable Supabase
+        if: ${{ always() && steps.supabase.outcome != 'skipped' }}
+        timeout-minutes: 2
+        run: |
+          if [[ -f "$RUNNER_TEMP/phase2-edge.pid" ]]; then
+            kill "$(cat "$RUNNER_TEMP/phase2-edge.pid")" 2>/dev/null || true
+          fi
+          npx --no-install supabase stop --no-backup

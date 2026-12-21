@@ -1,0 +1,13 @@
+appId: com.yourcompany.disasterlink
+---
+- tapOn:
+    id: resident-login-phone
+- inputText: ${PHONE}
+- tapOn:
+    id: resident-login-pin
+- inputText: ${PIN}
+- hideKeyboard
+- tapOn: Sign in
+- extendedWaitUntil:
+    visible: Open profile
+    timeout: 30000

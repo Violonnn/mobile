@@ -1,0 +1,59 @@
+appId: com.yourcompany.disasterlink
+name: Phase 2 resident report isolation through logout and restart
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: resident-login-phone
+    timeout: 45000
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_A}
+- openLink: disasterlink://map?reportId=${REPORT_ID}
+- extendedWaitUntil:
+    visible: Alpha private evidence
+    timeout: 30000
+- openLink: disasterlink://profile
+- extendedWaitUntil:
+    visible: Fixture Alpha Resident
+    timeout: 15000
+- runFlow: helpers/phase2-resident-logout.yml
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_B}
+- openLink: disasterlink://profile
+- extendedWaitUntil:
+    visible: Fixture Beta Resident
+    timeout: 15000
+- assertNotVisible: Fixture Alpha Resident
+- openLink: disasterlink://map?reportId=${REPORT_ID}
+- extendedWaitUntil:
+    visible: This report is unavailable in your account.
+    timeout: 30000
+- assertNotVisible: Alpha private evidence
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: Open profile
+    timeout: 30000
+- openLink: disasterlink://map?reportId=${REPORT_ID}
+- extendedWaitUntil:
+    visible: This report is unavailable in your account.
+    timeout: 30000
+- assertNotVisible: Alpha private evidence
+- openLink: disasterlink://profile
+- extendedWaitUntil:
+    visible: Fixture Beta Resident
+    timeout: 15000
+- runFlow: helpers/phase2-resident-logout.yml
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_A}
+- openLink: disasterlink://map?reportId=${REPORT_ID}
+- extendedWaitUntil:
+    visible: Alpha private evidence
+    timeout: 30000

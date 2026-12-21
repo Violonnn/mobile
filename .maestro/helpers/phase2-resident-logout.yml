@@ -1,0 +1,15 @@
+appId: com.yourcompany.disasterlink
+---
+- scrollUntilVisible:
+    element: Log out
+    direction: DOWN
+- tapOn: Log out
+- assertVisible: Log out of DisasterLink?
+- tapOn:
+    text: Log out
+    index: 0
+- extendedWaitUntil:
+    visible: Change saved mobile number
+    timeout: 20000
+- tapOn: Change saved mobile number
+- tapOn: 'Yes'
