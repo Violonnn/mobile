@@ -54,25 +54,25 @@ async function waitForDatabaseState(applications: string[], waitEvent: string): 
   throw new Error(`Database sessions did not reach their expected wait state: ${applications.join(', ')}`);
 }
 
-async function racePinOperations(first: string, contenders: string[]): Promise<void> {
+async function raceOperations(first: string, contenders: string[]): Promise<void> {
   function start(operation: string, application: string, holdLock = false): Promise<Error | null> {
-    const worker = runLocalSql(`do $pin_race$ begin
+    const worker = runLocalSql(`do $race$ begin
       perform set_config('application_name', '${application}', true);
       ${operation}
       ${holdLock ? 'perform pg_sleep(15);' : ''}
-    end; $pin_race$;`);
+    end; $race$;`);
     workerResults.push(worker);
     return worker.then(() => null, (error: Error) => error);
   }
 
-  const firstApplication = `pin_first_${reportId}`;
+  const firstApplication = `phase2_first_${reportId}`;
   const firstOutcome = start(first, firstApplication, true);
   await waitForDatabaseState([firstApplication], "wait_event = 'PgSleep'");
-  const applications = contenders.map((_, index) => `pin_wait_${index}_${reportId}`);
+  const applications = contenders.map((_, index) => `phase2_wait_${index}_${reportId}`);
   const outcomes = contenders.map((operation, index) => start(operation, applications[index]));
   await waitForDatabaseState(applications, "wait_event_type = 'Lock'");
   for (const outcome of await Promise.all([firstOutcome, ...outcomes])) {
-    assert.equal(outcome, null, 'each concurrent PIN operation must have its expected result');
+    assert.equal(outcome, null, 'each concurrent operation must have its expected result');
   }
 }
 
@@ -126,7 +126,7 @@ try {
   console.log('PASS: second review waits for the row lock, rechecks the outcome, and creates no duplicate incident.');
 
   const failure = expectPinResult(`public.apply_pin_login_attempt('${attemptPhone}', false, null, null)`, "'applied'");
-  await racePinOperations(failure, [failure, failure, failure, failure]);
+  await raceOperations(failure, [failure, failure, failure, failure]);
   const attempts = await readRows(`select failed_count, locked_until > clock_timestamp() as locked
     from public.login_attempts where phone = '${attemptPhone}';`);
   assert.equal(attempts[0]?.failed_count, 5, 'concurrent PIN failures must both be counted');
@@ -142,17 +142,21 @@ try {
   end; $pin_fixture$;`);
   async function prepareRecovery() {
     const sessionId = randomUUID();
-    await runLocalSql(`insert into auth.sessions(id, user_id, created_at, updated_at)
-      values ('${sessionId}', '${pinUserId}', now(), now());
-      select public.issue_pin_recovery_grant('${pinUserId}', '${registeredPhone}', '${sessionId}');`);
+    await runLocalSql(`do $prepare_recovery$ begin
+      insert into auth.sessions(id, user_id, created_at, updated_at)
+        values ('${sessionId}', '${pinUserId}', now(), now());
+      if public.issue_pin_recovery_grant('${pinUserId}', '${registeredPhone}', '${sessionId}') is distinct from true then
+        raise exception 'The synthetic recovery grant could not be prepared';
+      end if;
+    end; $prepare_recovery$;`);
     return `public.complete_pin_recovery('${pinUserId}', '${registeredPhone}', '${sessionId}', 'reset-hash')`;
   }
   const registeredPinAttempt = (matches: boolean, revision: number) =>
     `public.apply_pin_login_attempt('${registeredPhone}', ${matches}, '${pinUserId}', ${revision})`;
   const firstReset = await prepareRecovery();
-  await racePinOperations(expectPinResult(registeredPinAttempt(true, 0), "'applied'"), [expectPinResult(firstReset, 'true')]);
+  await raceOperations(expectPinResult(registeredPinAttempt(true, 0), "'applied'"), [expectPinResult(firstReset, 'true')]);
   const secondReset = await prepareRecovery();
-  await racePinOperations(expectPinResult(secondReset, 'true'), [
+  await raceOperations(expectPinResult(secondReset, 'true'), [
     expectPinResult(registeredPinAttempt(true, 1), "'stale'"), expectPinResult(secondReset, 'false'),
   ]);
   const revision = await readRows(`select pin_revision from public.profiles where id = '${pinUserId}';`);
@@ -160,7 +164,7 @@ try {
   console.log('PASS: login and PIN reset serialize in both orders, and stale comparisons and concurrent recovery reuse are denied.');
 
   await runLocalSql(`insert into public.login_attempts (phone, failed_count) values ('${registeredPhone}', 4);`);
-  await racePinOperations(expectPinResult(registeredPinAttempt(false, 2), "'applied'"), [
+  await raceOperations(expectPinResult(registeredPinAttempt(false, 2), "'applied'"), [
     expectPinResult(registeredPinAttempt(true, 2), "'locked'"),
   ]);
   const registeredAttempts = await readRows(`select failed_count, locked_until > clock_timestamp() as locked
@@ -168,6 +172,30 @@ try {
   assert.equal(registeredAttempts[0]?.failed_count, 5, 'a matching PIN must not clear a lock established first');
   assert.equal(registeredAttempts[0]?.locked, true, 'the registered account lock must remain active');
   console.log('PASS: a matching PIN waiting behind the fifth failure cannot clear the lockout.');
+
+  const stagingFirstPath = `${officerId}/${reportId}/${randomUUID()}/original.jpg`;
+  const submissionFirstPath = `${officerId}/${reportId}/${randomUUID()}/original.jpg`;
+  const ownerRole = `perform set_config('request.jwt.claim.sub', '${officerId}', true);
+    perform set_config('role', 'authenticated', true);`;
+  const registerEvidence = (storagePath: string, position: number) =>
+    `insert into public.report_media(report_id, type, storage_path, position)
+      values ('${reportId}', 'photo', '${storagePath}', ${position});`;
+  // Exercise the staging policy's admission check without writing a fake object.
+  // Trusted intake must wait until that transaction releases the path lock.
+  await raceOperations(`${ownerRole}
+    if public.is_submitted_report_evidence('${stagingFirstPath}') then
+      raise exception 'An unsubmitted owner path must remain stageable';
+    end if;`, [registerEvidence(stagingFirstPath, 0)]);
+  await raceOperations(registerEvidence(submissionFirstPath, 1), [`${ownerRole}
+    begin
+      insert into storage.objects(bucket_id, name) values ('report-media', '${submissionFirstPath}');
+      raise exception 'A late upload was admitted for submitted evidence';
+    exception when insufficient_privilege then
+      if sqlerrm not like '%row-level security%' then raise; end if;
+    end;`]);
+  const registeredEvidence = await readRows(`select count(*)::integer as total from public.report_media where report_id = '${reportId}';`);
+  assert.equal(registeredEvidence[0]?.total, 2, 'Both trusted evidence rows must be preserved');
+  console.log('PASS: staging and submission serialize in both orders, and a late Storage insert is denied.');
 } finally {
   await Promise.allSettled(workerResults);
   try {
