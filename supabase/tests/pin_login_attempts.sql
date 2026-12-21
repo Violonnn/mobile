@@ -5,6 +5,16 @@ insert into auth.users (id, aud, role, email)
 values ('a1400000-0000-4000-8000-000000000001', 'authenticated', 'authenticated', 'pin-fixture@example.test');
 insert into public.profiles (id, phone, last_name, first_name, birth_year, birth_month, barangay, pin_hash)
 values ('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture', 'Fixture', 'PIN', '1990', 1, 'Fixture', 'old-hash');
+insert into public.app_profiles(id, role, first_name, last_name, status)
+values ('a1400000-0000-4000-8000-000000000001', 'resident', 'PIN', 'Fixture', 'active')
+on conflict (id) do update set status = 'active';
+insert into auth.sessions(id, user_id, created_at, updated_at) values
+ ('a1400000-0000-4000-8000-000000000010', 'a1400000-0000-4000-8000-000000000001', now(), now()),
+ ('a1400000-0000-4000-8000-000000000011', 'a1400000-0000-4000-8000-000000000001', now(), now()),
+ ('a1400000-0000-4000-8000-000000000012', 'a1400000-0000-4000-8000-000000000001', now(), now());
+insert into public.pin_recovery_grants(session_id, profile_id, pin_revision, expires_at) values
+ ('a1400000-0000-4000-8000-000000000011', 'a1400000-0000-4000-8000-000000000001', 0, now() - interval '1 second'),
+ ('a1400000-0000-4000-8000-000000000013', 'a1400000-0000-4000-8000-000000000001', 0, now() + interval '1 minute');
 
 create function pg_temp.try_pin(matches boolean, revision integer default 0)
 returns text language sql as $$
@@ -12,7 +22,8 @@ returns text language sql as $$
 $$;
 create function pg_temp.reset_pin()
 returns boolean language sql as $$
-  select public.reset_pin_and_clear_attempts('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture', 'new-hash');
+  select public.complete_pin_recovery('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture',
+    'a1400000-0000-4000-8000-000000000012', 'new-hash');
 $$;
 
 set local role anon;
@@ -25,6 +36,8 @@ select throws_ok($$select public.apply_pin_login_attempt('pin-login-fixture', tr
   '42501', null, 'authenticated callers cannot clear counters');
 select throws_ok($$select public.reset_pin_and_clear_attempts('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture', 'invalid')$$,
   '42501', null, 'authenticated callers cannot invoke the reset operation');
+select throws_ok($$select public.complete_pin_recovery('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture',
+  'a1400000-0000-4000-8000-000000000012', 'invalid')$$, '42501', null, 'authenticated callers cannot write recovery transactions directly');
 select throws_ok($$select pin_revision from public.profiles$$,
   '42501', null, 'authenticated callers cannot read the PIN revision');
 reset role;
@@ -38,8 +51,20 @@ select is((select failed_count from public.login_attempts where phone = 'pin-log
   'a new counter starts at one');
 select is(public.apply_pin_login_attempt('pin-unknown-fixture', false, null, null), 'applied', 'unknown phone failures are recorded');
 select is(public.apply_pin_login_attempt('pin-unknown-fixture', true, null, null), 'stale', 'unknown phone cannot authenticate');
-select is(public.reset_pin_and_clear_attempts('a1400000-0000-4000-8000-000000000001', 'pin-unknown-fixture', 'invalid'),
+select is(public.complete_pin_recovery('a1400000-0000-4000-8000-000000000001', 'pin-unknown-fixture',
+  'a1400000-0000-4000-8000-000000000012', 'invalid'),
   false, 'reset is bound to the registered account and phone');
+select is(public.complete_pin_recovery('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture',
+  'a1400000-0000-4000-8000-000000000010', 'invalid'), false, 'ordinary session cannot reset a PIN');
+select is(public.complete_pin_recovery('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture',
+  'a1400000-0000-4000-8000-000000000011', 'invalid'), false, 'expired grant cannot reset a PIN');
+select is(public.complete_pin_recovery('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture',
+  'a1400000-0000-4000-8000-000000000013', 'invalid'), false, 'revoked session cannot reset a PIN');
+select is(public.issue_pin_recovery_grant('a1400000-0000-4000-8000-000000000001', 'pin-login-fixture',
+  'a1400000-0000-4000-8000-000000000012'), true, 'verified session can receive one recovery grant');
+select is((select count(*) from generate_series(1, 5) where public.record_pin_recovery_attempt('recovery-fixture')), 5::bigint,
+  'five verification attempts can be admitted');
+select is(public.record_pin_recovery_attempt('recovery-fixture'), false, 'excess recovery verification attempts are denied');
 
 update public.login_attempts set failed_count = 4 where phone = 'pin-login-fixture';
 select is(pg_temp.try_pin(false), 'applied', 'fifth failure starts the lock');
@@ -76,6 +101,7 @@ drop trigger fail_pin_attempt_delete on public.login_attempts;
 
 set local role service_role;
 select is(pg_temp.reset_pin(), true, 'reset can retry after storage recovers');
+select is(pg_temp.reset_pin(), false, 'the consumed grant cannot reset the PIN again');
 select ok((select pin_revision = 1 and pin_hash = 'new-hash' from public.profiles where phone = 'pin-login-fixture'),
   'successful reset advances PIN and revision together');
 select is((select count(*) from public.login_attempts where phone = 'pin-login-fixture'), 0::bigint,
@@ -85,6 +111,17 @@ select is(pg_temp.try_pin(true), 'stale', 'old match cannot clear attempts after
 select is(pg_temp.try_pin(false), 'stale', 'old mismatch cannot consume the new PIN allowance');
 select is((select failed_count from public.login_attempts where phone = 'pin-login-fixture'), 1,
   'new credential attempt count remains intact');
+reset role;
+select is((select count(*) from auth.sessions where user_id = 'a1400000-0000-4000-8000-000000000001'),
+  0::bigint, 'successful recovery ends the account sessions');
+insert into auth.sessions(id, user_id, created_at, updated_at)
+values ('a1400000-0000-4000-8000-000000000014', 'a1400000-0000-4000-8000-000000000001', now(), now());
+set local role authenticated;
+select set_config('request.jwt.claim.sub', 'a1400000-0000-4000-8000-000000000001', true);
+select set_config('request.jwt.claims', '{"role":"authenticated","session_id":"a1400000-0000-4000-8000-000000000010"}', true);
+select is(public.has_active_profile(), false, 'Old access token cannot use the profile after recovery');
+select set_config('request.jwt.claims', '{"role":"authenticated","session_id":"a1400000-0000-4000-8000-000000000014"}', true);
+select is(public.has_active_profile(), true, 'Fresh sign-in can use the profile after recovery');
 reset role;
 
 select * from finish();

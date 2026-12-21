@@ -10,6 +10,7 @@ import {
   normalizePhilippinePhone,
   rejectExtraKeys,
   trimText,
+  verifiedSessionId,
 } from "../_shared/validation.ts";
 
 const BCRYPT_ROUNDS = 12;
@@ -26,12 +27,8 @@ type ResetPinPayload = {
   pin?: string;
 };
 
-/**
- * Set a new PIN after a verified reset OTP.
- * WHY: The reset OTP proves phone ownership but must NOT log the user into the
- * app. This function is the only authorized path to overwrite pin_hash, and it
- * requires the short-lived session minted by verifyOtp as a Bearer token.
- */
+// The reset screen sends its phone verification session here. The handler
+// currently authenticates the bearer and matches the session phone.
 Deno.serve(async (req) => {
   if (req.method !== "POST") {
     return jsonResponse({ error: "Method not allowed" }, 405);
@@ -75,37 +72,32 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: GENERIC_RESET_ERROR }, 400);
   }
 
-  // Resolve the caller from the OTP-verified session token.
-  const userClient = createClient(supabaseUrl, supabaseAnonKey, {
-    global: { headers: { Authorization: authHeader } },
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
-  const {
-    data: { user },
-    error: userError,
-  } = await userClient.auth.getUser(accessToken);
-
-  if (userError || !user) {
-    return jsonResponse({ error: "Unauthorized" }, 401);
-  }
-
-  // The body phone must match the OTP-verified auth user (no resetting others).
-  const authPhone = user.phone ? normalizePhilippinePhone(user.phone) : "";
-  const bodyPhone = normalizePhilippinePhone(phone);
-  if (!authPhone || authPhone !== bodyPhone) {
-    console.warn("reset-pin: verified phone mismatch");
-    return jsonResponse({ error: PHONE_SESSION_ERROR }, 403);
-  }
-
-  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-
   try {
-    const { data, error } = await adminClient.rpc("reset_pin_and_clear_attempts", {
+    const userClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: { user }, error: userError } = await userClient.auth.getUser(accessToken);
+    if (userError || !user) {
+      return jsonResponse({ error: "Unauthorized" }, 401);
+    }
+    const sessionId = verifiedSessionId(accessToken);
+    if (!sessionId) return jsonResponse({ error: GENERIC_RESET_ERROR }, 401);
+
+    const authPhone = user.phone ? normalizePhilippinePhone(user.phone) : "";
+    const bodyPhone = normalizePhilippinePhone(phone);
+    if (!authPhone || authPhone !== bodyPhone) {
+      console.warn("reset-pin: verified phone mismatch");
+      return jsonResponse({ error: PHONE_SESSION_ERROR }, 403);
+    }
+
+    const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data, error } = await adminClient.rpc("complete_pin_recovery", {
       p_user_id: user.id,
       p_phone: bodyPhone,
+      p_session_id: sessionId,
       p_pin_hash: bcrypt.hashSync(pin, BCRYPT_ROUNDS),
     });
     if (error || typeof data !== "boolean") throw new Error("Could not apply PIN reset");

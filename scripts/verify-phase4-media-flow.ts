@@ -144,17 +144,19 @@ try {
       ('${officerId}','officer','Synthetic','Reviewer','${barangayId}','active')
       on conflict(id) do update set role=excluded.role, first_name=excluded.first_name,
         last_name=excluded.last_name, barangay_id=excluded.barangay_id, status=excluded.status;
+    end; $setup$;`);
+
+  for (const [storagePath, bytes] of [[originalPath, tagged], [displayPath, tagged], [thumbnailPath, tagged]] as const) {
+    const uploaded = await owner.storage.from('report-media').upload(storagePath, bytes, { contentType: 'image/jpeg' });
+    assert.equal(uploaded.error, null, 'The fixture owner must be able to stage private evidence');
+  }
+  await localSql(`do $submit$ begin
     insert into public.reports(id,reporter_id,title,description,barangay_id,location,incident_type)
     values ('${reportId}','${ownerId}','Synthetic photo test','Local-only controlled media fixture','${barangayId}',
       extensions.st_setsrid(extensions.st_makepoint(123.8,10.25),4326)::extensions.geography,'flood');
     insert into public.report_media(id,report_id,type,storage_path,display_storage_path,thumbnail_storage_path,position)
     values ('${mediaId}','${reportId}','photo','${originalPath}','${displayPath}','${thumbnailPath}',0);
-    end; $setup$;`);
-
-  for (const [storagePath, bytes] of [[originalPath, tagged], [displayPath, tagged], [thumbnailPath, tagged]] as const) {
-    const uploaded = await owner.storage.from('report-media').upload(storagePath, bytes, { contentType: 'image/jpeg' });
-    assert.equal(uploaded.error, null, 'The fixture owner must be able to upload its private evidence');
-  }
+    end; $submit$;`);
   const claim = await officer.rpc('claim_report_review', { p_report_id: reportId });
   assert.equal(claim.error, null, 'The local officer must be able to claim the fixture');
   const denied = await processAs(readerToken);
@@ -186,6 +188,14 @@ try {
   assert.deepEqual(new Uint8Array(await originalAgain.data.arrayBuffer()), tagged, 'Original evidence bytes and metadata must remain unchanged');
   const repeated = await processAs(officerToken);
   assert.equal(repeated.status, 200, 'Retrying the processor must reuse matching immutable copies');
+  async function readReviewedVersion() {
+    const result = await officer.rpc('get_report_publication_review', { p_report_id: reportId });
+    assert.equal(result.error, null);
+    const version: unknown = result.data?.[0]?.media?.find((item: { mediaId: string }) => item.mediaId === mediaId)?.reviewVersion;
+    assert.equal(typeof version, 'string', 'A prepared photo exposes its reviewed version');
+    return String(version);
+  }
+  const reviewedVersion = await readReviewedVersion();
 
   const reviewedPublication = {
     p_operation_id: publicationOperationId, p_report_id: reportId, p_decision: 'verify',
@@ -194,7 +204,11 @@ try {
     p_publication_acknowledged: true,
     p_approve_reporter_name: false, p_approve_reporter_avatar: false, p_approve_exact_location: false,
     p_photo_media_ids: [mediaId],
+    p_photo_versions: { [mediaId]: reviewedVersion },
   };
+  assert.ok((await officer.rpc('review_report_with_publication', {
+    ...reviewedPublication, p_photo_versions: {},
+  })).error, 'A selected submitted photo cannot be approved without review proof');
   const failedPublication = await officer.rpc('review_report_with_publication', {
     ...reviewedPublication, p_photo_media_ids: [randomUUID()],
   });
@@ -240,6 +254,9 @@ try {
   const linkedDisplayPath = `${linkedFolder}/display.jpg`;
   const linkedThumbnailPath = `${linkedFolder}/thumbnail.jpg`;
   fixturePaths.push(linkedOriginalPath, linkedDisplayPath, linkedThumbnailPath);
+  for (const storagePath of [linkedOriginalPath, linkedDisplayPath, linkedThumbnailPath]) {
+    assert.equal((await owner.storage.from('report-media').upload(storagePath, tagged, { contentType: 'image/jpeg' })).error, null);
+  }
   await localSql(`do $linked$ begin
     insert into public.reports(id,reporter_id,title,description,barangay_id,location,incident_type)
     values ('${linkedReportId}','${ownerId}','Private linked report','Synthetic second source','${barangayId}',
@@ -247,9 +264,6 @@ try {
     insert into public.report_media(id,report_id,type,storage_path,display_storage_path,thumbnail_storage_path,position)
     values ('${linkedMediaId}','${linkedReportId}','photo','${linkedOriginalPath}','${linkedDisplayPath}','${linkedThumbnailPath}',0);
     end; $linked$;`);
-  for (const storagePath of [linkedOriginalPath, linkedDisplayPath, linkedThumbnailPath]) {
-    assert.equal((await owner.storage.from('report-media').upload(storagePath, tagged, { contentType: 'image/jpeg' })).error, null);
-  }
   assert.equal((await officer.rpc('claim_report_review', { p_report_id: linkedReportId })).error, null);
   const linkedPublication = await officer.rpc('review_report_with_publication', {
     p_operation_id: linkedOperationId, p_report_id: linkedReportId, p_decision: 'link',
@@ -284,14 +298,23 @@ try {
   const changedSafePath = `public-safe/${mediaId}/${changedHash}/display.jpg`;
   fixturePaths.push(changedSafePath);
   assert.notEqual(changedHash, expectedHash);
-  assert.equal((await owner.storage.from('report-media').upload(displayPath, changedDisplay,
+  assert.ok((await owner.storage.from('report-media').upload(displayPath, changedDisplay,
+    { contentType: 'image/jpeg', upsert: true })).error, 'Owner cannot replace a submitted derivative');
+  assert.equal((await admin.storage.from('report-media').upload(displayPath, changedDisplay,
     { contentType: 'image/jpeg', upsert: true })).error, null);
   assert.equal((await processAs(officerToken)).status, 200);
   const changedPost = await reader.rpc('get_public_report', { p_report_id: reportId });
   assert.deepEqual(changedPost.data?.report?.public_photo_display_paths, [],
     'Processing changed photo bytes must clear the old approval');
+  assert.ok((await officer.rpc('set_report_media_public', {
+    p_media_id: mediaId, p_make_public: true, p_review_version: reviewedVersion,
+  })).error, 'The earlier preview cannot approve the replacement');
+  assert.ok((await officer.rpc('review_report_with_publication', reviewedPublication)).error,
+    'Delayed retry cannot reuse an approval for the earlier version');
+  const renewedVersion = await readReviewedVersion();
+  assert.notEqual(renewedVersion, reviewedVersion);
   assert.equal((await officer.rpc('set_report_media_public', {
-    p_media_id: mediaId, p_make_public: true, p_reason: 'Synthetic renewed photo review',
+    p_media_id: mediaId, p_make_public: true, p_reason: 'Synthetic renewed photo review', p_review_version: renewedVersion,
   })).error, null);
   const renewedPost = await reader.rpc('get_public_report', { p_report_id: reportId });
   assert.deepEqual(renewedPost.data?.report?.public_photo_display_paths, [changedSafePath]);
@@ -310,8 +333,7 @@ try {
   });
   assert.equal(hidden.error, null);
   const staleReplay = await officer.rpc('review_report_with_publication', reviewedPublication);
-  assert.equal(staleReplay.error, null);
-  assert.equal(staleReplay.data?.publicAvailable, false, 'An old retry must not claim a revoked post is still available');
+  assert.ok(staleReplay.error, 'The revoked post cannot be revived by a stale photo-version retry');
   assert.equal((await reader.rpc('get_public_report', { p_report_id: reportId })).data, null);
 
   // The field-intake path stages safe copies before the source report exists.
@@ -336,6 +358,10 @@ try {
       displayStoragePath: officialDisplayPath, thumbnailStoragePath: officialThumbnailPath,
       durationSeconds: null, width: 128, height: 128 }],
     publishPublicPost: true, publicationAcknowledged: true, publicPhotoMediaIds: [officialMediaId],
+    reviewedPhotos: { [officialMediaId]: {
+      display: createHash('sha256').update(tagged).digest('hex'),
+      thumbnail: createHash('sha256').update(tagged).digest('hex'),
+    } },
   };
   async function submitFieldObservation(payload: typeof officialPayload) {
     const response = await fetch(`${apiUrl}/functions/v1/create-official-report`, {
@@ -347,6 +373,11 @@ try {
   }
   const invalidField = await submitFieldObservation({ ...officialPayload, publicPhotoMediaIds: [randomUUID()] });
   assert.equal(invalidField.status, 400, 'Missing selected evidence rejects field intake before source creation');
+  assert.equal((await submitFieldObservation({ ...officialPayload, reviewedPhotos: {} })).status, 400,
+    'Field intake cannot approve a photo without a reviewed digest');
+  assert.equal((await submitFieldObservation({ ...officialPayload, reviewedPhotos: { [officialMediaId]: {
+    ...officialPayload.reviewedPhotos[officialMediaId], display: '0'.repeat(64),
+  } } })).status, 400, 'Field intake rejects bytes that differ from the reviewed photo');
   const rejectedClientCall = await officer.functions.invoke('create-official-report', {
     body: { ...officialPayload, publicPhotoMediaIds: [randomUUID()] },
   });
@@ -358,12 +389,12 @@ try {
   const fieldResult = await submitFieldObservation(officialPayload);
   assert.equal(fieldResult.status, 200, `Official intake must succeed: ${String(fieldResult.body.error ?? '')}`);
   assert.equal(fieldResult.body.publicAvailable, true);
-  // The mobile submit helper reuploads unchanged private files on retry. This
-  // must preserve the proof tuple and the operation's request identity.
+  // Keep the submitted originals even on an identical retry. The client
+  // sends the same operation without re-uploading the registered files.
   for (const storagePath of [officialOriginalPath, officialDisplayPath, officialThumbnailPath]) {
     const uploaded = await officer.storage.from('report-media').upload(storagePath, tagged,
       { contentType: 'image/jpeg', upsert: true });
-    assert.equal(uploaded.error, null);
+    assert.ok(uploaded.error, 'Submitted field evidence cannot be overwritten');
   }
   const fieldReplay = await submitFieldObservation(officialPayload);
   assert.equal(fieldReplay.status, 200, 'Identical field intake retries succeed');
@@ -379,6 +410,13 @@ try {
   assert.deepEqual(officialPost.data?.report?.public_photo_thumbnail_paths, [officialSafeThumbnailPath]);
   const officialPrivate = await reader.storage.from('report-media').createSignedUrl(officialOriginalPath, 60);
   assert.ok(officialPrivate.error || !officialPrivate.data?.signedUrl);
+  assert.equal((await admin.auth.admin.signOut(readerToken, 'local')).error, null);
+  const afterSessionRevocation = await reader.rpc('get_public_report', { p_report_id: officialReportId });
+  assert.ok(afterSessionRevocation.error || !afterSessionRevocation.data,
+    'A revoked session cannot open a public detail that requires active access');
+  const revokedSessionSigning = await reader.storage.from('report-media').createSignedUrl(officialSafeDisplayPath, 60);
+  assert.ok(revokedSessionSigning.error || !revokedSessionSigning.data?.signedUrl,
+    'A revoked session cannot get a fresh signed photo URL');
   console.log('PASS: real local photo processing, field intake with photos, atomic publication/rollback/replay, private source RLS, public safe signing, and revocation.');
 } finally {
   await admin.storage.from('report-media').remove(fixturePaths);

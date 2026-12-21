@@ -59,7 +59,8 @@ insert into public.barangays(id, name) values
 insert into public.app_profiles(id, role, first_name, last_name, barangay_id, status, avatar_path) values
   (pg_temp.publication_id(1, 1), 'resident', 'Private', 'Owner', pg_temp.publication_id(2, 1), 'active',
     pg_temp.publication_id(1, 1)::text || '/avatar-' || pg_temp.publication_id(1, 1)::text || '.jpg'),
-  (pg_temp.publication_id(1, 2), 'resident', 'Second', 'Owner', pg_temp.publication_id(2, 1), 'active', null),
+  (pg_temp.publication_id(1, 2), 'resident', 'Second', 'Owner', pg_temp.publication_id(2, 1), 'active',
+    pg_temp.publication_id(1, 2)::text || '/avatar-' || pg_temp.publication_id(1, 2)::text || '.jpg'),
   (pg_temp.publication_id(1, 3), 'resident', 'Other', 'Reader', pg_temp.publication_id(2, 1), 'active', null),
   (pg_temp.publication_id(1, 4), 'officer', 'Local', 'Lead', pg_temp.publication_id(2, 1), 'active', null),
   (pg_temp.publication_id(1, 5), 'officer', 'Other', 'Office', pg_temp.publication_id(2, 2), 'active', null);
@@ -126,6 +127,12 @@ values (pg_temp.publication_id(4, 1), pg_temp.publication_id(3, 1), pg_temp.publ
   extensions.st_setsrid(extensions.st_makepoint(123.81234, 10.26234), 4326)::extensions.geography,
   'confirmed', 'barangay', pg_temp.publication_id(2, 1), now(), 'approximate_area',
   'Legacy screened title', 'Legacy screened caption');
+
+insert into public.incident_events(incident_case_id, event_type, note, details, is_public) values
+  (pg_temp.publication_id(4, 1), 'internal_note', 'Synthetic private operational note',
+    '{"contact":"Synthetic private contact"}', false),
+  (pg_temp.publication_id(4, 1), 'progress_update', null, '{"text":"Synthetic private progress"}', false),
+  (pg_temp.publication_id(4, 1), 'progress_update', null, '{"text":"Synthetic public progress"}', true);
 
 -- A resident can choose the defaults before confirmation/linking.
 set local role authenticated;
@@ -229,8 +236,78 @@ select pg_temp.require_true(
   'public detail mirrors the source text explicitly approved by the lead');
 select pg_temp.require_true(public.get_public_report(pg_temp.publication_id(3, 1))::text not like '%storage_path%',
   'source public detail must not expose media paths');
+select pg_temp.require_true((select jsonb_path_query_array(detail, '$.updates[*].public_text')
+    = '["Synthetic public progress"]'::jsonb
+    and detail::text not like '%Synthetic private%'
+    and detail::text not like '%publication-security/original.jpg%'
+  from (select public.get_public_report(pg_temp.publication_id(3, 1)) as detail) projected),
+  'saved detail must include public progress and exclude internal notes, private progress, contact and original evidence');
 select pg_temp.require_true(public.can_read_incident_discussion(pg_temp.publication_id(4, 1)),
   'existing shared incident discussion must remain available');
+
+savepoint independent_sharing_choices;
+
+-- Use the same linked report with independent resident choices and read the
+-- public list and saved detail as a different resident.
+select set_config('request.jwt.claim.sub', pg_temp.publication_id(1, 1)::text, true);
+select public.set_report_publication_preferences(pg_temp.publication_id(3, 1), false, false, true);
+select set_config('request.jwt.claim.sub', pg_temp.publication_id(1, 4)::text, true);
+select public.set_report_public_post(pg_temp.publication_id(3, 1), null,
+  null, true, true, true, true);
+select set_config('request.jwt.claim.sub', pg_temp.publication_id(1, 3)::text, true);
+select pg_temp.require_true((select reporter_name is null and reporter_avatar_path is null
+    and exact_latitude = 10.25123 and exact_longitude = 123.80123
+  from public.list_public_reports(pg_temp.publication_id(2, 1))
+  where report_id = pg_temp.publication_id(3, 1)),
+  'an identity refusal must survive lead approval while exact location may appear');
+select pg_temp.require_true((select post->>'reporter_name' is null
+    and post->>'reporter_avatar_path' is null
+    and (post->>'exact_latitude')::double precision = 10.25123
+    and (post->>'exact_longitude')::double precision = 123.80123
+  from (select public.get_public_report(pg_temp.publication_id(3, 1))->'report' as post) detail),
+  'saved detail must honor the identity refusal while showing the approved location');
+
+select set_config('request.jwt.claim.sub', pg_temp.publication_id(1, 1)::text, true);
+select public.set_report_publication_preferences(pg_temp.publication_id(3, 1), true, true, false);
+select set_config('request.jwt.claim.sub', pg_temp.publication_id(1, 4)::text, true);
+select pg_temp.expect_state('select public.set_report_public_post(''' || pg_temp.publication_id(3, 1)
+  || ''', null, null, true, true, true, true)', '22023',
+  'a lead cannot approve exact location after the owner refuses it');
+select public.set_report_public_post(pg_temp.publication_id(3, 1), null,
+  null, true, true, true, false);
+
+-- Report 2 never received sharing choices. Its database defaults must stay
+-- private even when the lead marks both identity fields approved.
+select pg_temp.expect_state('select public.set_report_public_post(''' || pg_temp.publication_id(3, 2)
+  || ''', null, null, true, true, true, true)', '22023',
+  'missing sharing choices do not authorize exact location');
+select public.set_report_public_post(pg_temp.publication_id(3, 2), null,
+  null, true, true, true, false);
+
+select set_config('request.jwt.claim.sub', pg_temp.publication_id(1, 3)::text, true);
+select pg_temp.require_true((select reporter_name = 'Private Owner' and reporter_avatar_path is not null
+    and exact_latitude is null and exact_longitude is null
+  from public.list_public_reports(pg_temp.publication_id(2, 1))
+  where report_id = pg_temp.publication_id(3, 1)),
+  'location refusal must preserve approved identity and hide both exact coordinates');
+select pg_temp.require_true((select post->>'reporter_name' = 'Private Owner'
+    and post->>'reporter_avatar_path' is not null
+    and post->>'exact_latitude' is null and post->>'exact_longitude' is null
+  from (select public.get_public_report(pg_temp.publication_id(3, 1))->'report' as post) detail),
+  'saved detail must honor the location refusal while showing the approved identity');
+select pg_temp.require_true((select reporter_name is null and reporter_avatar_path is null
+    and exact_latitude is null and exact_longitude is null
+  from public.list_public_reports(pg_temp.publication_id(2, 1))
+  where report_id = pg_temp.publication_id(3, 2)),
+  'the public list must hide identity and exact location when choices were omitted');
+select pg_temp.require_true((select jsonb_typeof(post) = 'object'
+    and post->>'reporter_name' is null and post->>'reporter_avatar_path' is null
+    and post->>'exact_latitude' is null and post->>'exact_longitude' is null
+  from (select public.get_public_report(pg_temp.publication_id(3, 2))->'report' as post) detail),
+  'saved detail must hide identity and exact location when choices were omitted');
+
+rollback to savepoint independent_sharing_choices;
+release savepoint independent_sharing_choices;
 
 -- Turning sharing on cannot expand an already published post. The lead must
 -- explicitly review and approve each newly disclosed field.

@@ -101,6 +101,7 @@ function fixture(slot: 'modal' | 'route') {
       '../../lib/barangays': {},
       '../../components/official/WorkflowForm': {},
       '../../lib/officialReportSubmit': {},
+      '../../lib/fieldPhotoReview': {},
       '../../components/official/ReportPublicationFields': {},
     }) as { default: () => Node | null; OfficialReportForm: (props: { onClose?: () => void }) => Node };
     let cleanup: (void | (() => void))[] = [];

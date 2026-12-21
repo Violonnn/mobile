@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Alert, StyleSheet, Switch, Text, View } from 'react-native';
 import { type IncidentCaseDetail, setIncidentPublicLocation, setIncidentSensitive, setReportMediaPublic } from '../../lib/incidentCases';
-import { processPublicReportPhoto } from '../../lib/reportPublication';
+import { getOfficialReportPublicationReview } from '../../lib/reportPublication';
 import { colors, fonts, radius, spacing } from '../../styles/theme';
 import { WorkflowButton, WorkflowChoices, WorkflowFeedback, WorkflowNote } from './WorkflowForm';
 import IncidentPublicPostEditor from './IncidentPublicPostEditor';
@@ -15,6 +15,7 @@ export default function IncidentPublicationPanel({ incident, currentReportId, on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<Record<string, { url: string; version: string; viewed: boolean }>>({});
   async function save(operation: () => Promise<{ error: string | null }>) {
     if (busy) return;
     setBusy(true);
@@ -48,6 +49,8 @@ export default function IncidentPublicationPanel({ incident, currentReportId, on
       setError('This photo is no longer available for review. Reload the incident and try again.');
       return;
     }
+    const preview = previews[mediaId];
+    if (makePublic && !preview?.viewed) return;
     Alert.alert(
       makePublic ? 'Show this photo publicly?' : 'Remove this public photo?',
       makePublic
@@ -57,7 +60,7 @@ export default function IncidentPublicationPanel({ incident, currentReportId, on
         { text: 'Cancel', style: 'cancel' },
         {
           text: makePublic ? 'Screen and publish' : 'Remove photo',
-          onPress: () => void savePhotoPublication(photo, makePublic),
+          onPress: () => void savePhotoPublication(photo, makePublic, preview?.version),
         },
       ],
     );
@@ -66,34 +69,50 @@ export default function IncidentPublicationPanel({ incident, currentReportId, on
   async function savePhotoPublication(
     photo: IncidentCaseDetail['media'][number],
     makePublic: boolean,
+    reviewVersion?: string,
   ) {
     if (busy) return;
     setBusy(true);
     setError(null);
     setSuccess(null);
     try {
-      if (makePublic) {
-        const processed = await processPublicReportPhoto(photo.reportId, photo.id);
-        if (processed.error) {
-          setError(processed.error);
-          return;
-        }
-      }
       const result = await setReportMediaPublic({
         mediaId: photo.id,
         makePublic,
+        reviewVersion,
         reason: makePublic
           ? 'Official reviewed the full-size photo against the G1 checklist.'
           : 'Official withdrew public photo approval.',
       });
       if (result.error) {
         setError(result.error);
+        setPreviews((current) => {
+          const next = { ...current };
+          delete next[photo.id];
+          return next;
+        });
         return;
       }
       setSuccess(makePublic ? 'Safe photo approved for public display.' : 'Public photo approval removed.');
       onChanged();
     } catch {
       setError('Could not update this photo. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function preparePreview(photo: IncidentCaseDetail['media'][number]) {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await getOfficialReportPublicationReview(photo.reportId);
+      const preview = result.review?.media.find((item) => item.mediaId === photo.id);
+      if (!preview?.safeDisplayUrl || !preview.reviewVersion) {
+        setError(result.error ?? 'Photo preview is unavailable. Try again.');
+        return;
+      }
+      const next = { url: preview.safeDisplayUrl, version: preview.reviewVersion, viewed: false };
+      setPreviews((current) => ({ ...current, [photo.id]: next }));
     } finally {
       setBusy(false);
     }
@@ -127,12 +146,20 @@ export default function IncidentPublicationPanel({ incident, currentReportId, on
       {incident.publicLocationReason && <Text style={styles.body}>Current safety message: {incident.publicLocationReason}</Text>}
       <WorkflowButton label='Save public location' onPress={saveLocation} disabled={busy} />
       <Text style={styles.heading}>Photo publication</Text>
-      <Text style={styles.body}>Review each private display image at full size and check it for injured faces, children, house numbers, vehicle plates, contact details, and private notes. Videos remain private.</Text>
-      {(incident.media ?? []).filter((media) => media.type === 'photo').map((media) => <View key={media.id} style={styles.photoCard}>
-        {media.url ? <ScreenablePhotoPreview uri={media.thumbnailUrl || media.url} fullSizeUri={media.url} contentFit='contain' accessibilityLabel='Open private evidence photo full-size for screening' thumbnailStyle={styles.photo} disabled={busy} /> : <Text accessibilityRole='alert' style={styles.body}>Photo preview is unavailable. Reload this incident before changing its publication.</Text>}
-        <View style={styles.toggle}><Text style={styles.heading}>Show publicly</Text><Switch accessibilityRole='switch' accessibilityLabel='Show photo publicly' accessibilityHint='Inspect the full-size photo and confirm it passes the G1 screening checklist before approval.' value={media.isPublic} disabled={busy || (!media.isPublic && (!media.url || incident.verification !== 'confirmed' || Boolean(incident.withdrawnAt) || incident.isSensitive))} onValueChange={(value) => togglePhoto(media.id, value)} /></View>
-        {!media.publicDisplaySafe && !media.isPublic && <Text style={styles.body}>A verified safe copy will be prepared after the full-size image passes review.</Text>}
-      </View>)}
+      <Text style={styles.body}>Open the full-size public preview and check it for identifying details. Videos remain private.</Text>
+      {(incident.media ?? []).filter((media) => media.type === 'photo').map((media) => {
+        const preview = previews[media.id];
+        const canPublish = incident.verification === 'confirmed' && !incident.withdrawnAt;
+        return <View key={media.id} style={styles.photoCard}>
+          {preview ? <ScreenablePhotoPreview key={preview.version} uri={preview.url} contentFit='contain'
+            accessibilityLabel='Open public photo preview full-size' thumbnailStyle={styles.photo} disabled={busy}
+            onFullSizeLoad={() => setPreviews((current) => current[media.id]?.version === preview.version
+              ? { ...current, [media.id]: { ...preview, viewed: true } } : current)} /> : null}
+          {!preview && !media.isPublic && canPublish ? <WorkflowButton secondary label='Prepare public preview'
+            disabled={busy} onPress={() => void preparePreview(media)} /> : null}
+          <View style={styles.toggle}><Text style={styles.heading}>Show publicly</Text><Switch accessibilityRole='switch' accessibilityLabel='Show photo publicly' accessibilityHint='Inspect the full-size preview before approval.' value={media.isPublic} disabled={busy || (!media.isPublic && (!preview?.viewed || !canPublish))} onValueChange={(value) => togglePhoto(media.id, value)} /></View>
+        </View>;
+      })}
       {!(incident.media ?? []).some((media) => media.type === 'photo') && <Text style={styles.body}>No photos available for publication.</Text>}
     </>}
     {success && <Text accessibilityLiveRegion='polite' style={styles.body}>{success}</Text>}

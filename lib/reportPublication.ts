@@ -63,6 +63,7 @@ export type OfficialReportPublicationReview = {
     type: 'photo' | 'video';
     isPublicApproved: boolean;
     safeCopyVerified: boolean;
+    reviewVersion?: string | null;
     safeDisplayPath: string | null;
     safeThumbnailPath: string | null;
     safeDisplayUrl: string | null;
@@ -258,11 +259,27 @@ export async function getOfficialReportPublicationReview(reportId: string): Prom
   review: OfficialReportPublicationReview | null; error: string | null;
 }> {
   try {
-    const { data, error } = await supabase.rpc('get_report_publication_review', { p_report_id: reportId });
+    const request = () => supabase.rpc('get_report_publication_review', { p_report_id: reportId });
+    const { data, error } = await request();
     if (error) return { review: null, error: error.message };
-    const row = (data?.[0] ?? null) as Record<string, unknown> | null;
+    let row = (data?.[0] ?? null) as Record<string, unknown> | null;
     if (!row) return { review: null, error: 'This report is no longer available for publication review.' };
-    const mediaRows = Array.isArray(row.media) ? row.media as Record<string, unknown>[] : [];
+    const mediaRecords = (record: Record<string, unknown>) =>
+      Array.isArray(record.media) ? record.media as Record<string, unknown>[] : [];
+    const unpreparedPhotos = row.can_publish === true ? mediaRecords(row).filter((media) =>
+      media.type === 'photo' && typeof media.mediaId === 'string' && !media.reviewVersion) : [];
+    let preparationFailed = false;
+    if (unpreparedPhotos.length) {
+      for (const photo of unpreparedPhotos) {
+        const result = await processPublicReportPhoto(reportId, String(photo.mediaId));
+        preparationFailed ||= Boolean(result.error);
+      }
+      const refreshed = await request();
+      row = (refreshed.data?.[0] ?? null) as Record<string, unknown> | null;
+      if (refreshed.error || !row) return { review: null,
+        error: refreshed.error?.message ?? 'This report is no longer available for publication review.' };
+    }
+    const mediaRows = mediaRecords(row);
     const safePaths = mediaRows.flatMap((media) => [media.safeDisplayPath, media.safeThumbnailPath])
       .filter((path): path is string => typeof path === 'string' && path.length > 0);
     const signedSafePhotos = safePaths.length ? await resolveSignedMediaUrls({
@@ -286,7 +303,7 @@ export async function getOfficialReportPublicationReview(reportId: string): Prom
     const privateMediaById = new Map((privateMediaRows.data ?? [])
       .filter((media) => String(media.report_id) === String(row.report_id))
       .map((media) => [String(media.id), media]));
-    const photoError = privateMediaRows.error || signedPrivatePhotos.error || signedSafePhotos.error
+    const photoError = preparationFailed || privateMediaRows.error || signedPrivatePhotos.error || signedSafePhotos.error
       ? 'Some photo previews could not be loaded. Refresh before approving any photo.'
       : null;
     const reporterAvatarPath = nullableText(row.reporter_avatar_path);
@@ -310,6 +327,7 @@ export async function getOfficialReportPublicationReview(reportId: string): Prom
           type: media.type,
           isPublicApproved: media.isPublicApproved === true,
           safeCopyVerified: media.safeCopyVerified === true,
+          reviewVersion: nullableText(media.reviewVersion),
           safeDisplayPath: nullableText(media.safeDisplayPath),
           safeThumbnailPath: nullableText(media.safeThumbnailPath),
           safeDisplayUrl: nullableText(media.safeDisplayPath)
@@ -338,6 +356,16 @@ export async function getOfficialReportPublicationReview(reportId: string): Prom
   } catch {
     return { review: null, error: 'Could not load the publication review. Try again.' };
   }
+}
+
+export function selectedPhotoReviewVersions(review: OfficialReportPublicationReview | null, ids: string[]) {
+  const versions: Record<string, string> = {};
+  for (const photo of review?.media ?? []) {
+    if (ids.includes(photo.mediaId) && photo.safeDisplayUrl && photo.reviewVersion) {
+      versions[photo.mediaId] = photo.reviewVersion;
+    }
+  }
+  return versions;
 }
 
 export async function setPublicResidentReport(input: {

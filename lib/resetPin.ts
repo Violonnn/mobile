@@ -1,11 +1,6 @@
 import { supabase } from './supabase';
 import { readEdgeFunctionErrorMessage } from './edgeFunctionErrors';
-import {
-  getActiveSession,
-  requestRegistrationOtp,
-  verifyRegistrationOtp,
-  OtpRequestResult,
-} from './registration';
+import { requestRegistrationOtp, type OtpRequestResult } from './registration';
 import {
   completeDemoPinReset,
   endDemoResetSession,
@@ -16,6 +11,7 @@ import {
 export type ResetPinInput = {
   phone: string;
   pin: string;
+  recoveryToken: string | null;
 };
 
 /**
@@ -27,37 +23,35 @@ export async function requestPasswordResetOtp(phone: string): Promise<OtpRequest
   return requestRegistrationOtp(phone, 'password_reset');
 }
 
-/**
- * Verify the reset OTP. Reuses the same verification as registration — this
- * creates a short-lived Supabase session that ONLY authorizes the PIN reset.
- * It must not be used to enter the app.
- */
 export async function verifyPasswordResetOtp(
   phone: string,
   token: string,
-): Promise<{ error: string | null }> {
-  if (isDemoAuthEnabled()) return verifyDemoOtp(token);
-
-  return verifyRegistrationOtp(phone, token);
+): Promise<{ error: string | null; recoveryToken: string | null }> {
+  if (isDemoAuthEnabled()) return { ...await verifyDemoOtp(token), recoveryToken: null };
+  const { data, error, response } = await supabase.functions.invoke('request-registration-otp', {
+    body: { phone, purpose: 'password_reset', resetCode: token },
+  });
+  if (error) {
+    return { recoveryToken: null, error: await readEdgeFunctionErrorMessage(error, response,
+      'Invalid or expired OTP. Please request a new code.') };
+  }
+  if (typeof data?.recoveryToken !== 'string' || !data.recoveryToken) {
+    return { recoveryToken: null, error: 'Could not verify your phone. Please request a new code.' };
+  }
+  return { recoveryToken: data.recoveryToken, error: null };
 }
 
-/**
- * Overwrite the PIN via the reset-pin Edge Function using the OTP-verified
- * session. The session is signed out afterwards (success or failure) so a
- * verified reset never lingers as an app login.
- */
+/** Send the in-memory recovery bearer to the reset endpoint. */
 export async function submitNewPin(input: ResetPinInput): Promise<{ error: string | null }> {
   if (isDemoAuthEnabled()) return completeDemoPinReset();
 
-  const session = await getActiveSession();
-
-  if (!session) {
+  if (!input.recoveryToken) {
     return { error: 'Your session expired. Please verify your phone again.' };
   }
 
   const { data, error, response } = await supabase.functions.invoke('reset-pin', {
     headers: {
-      Authorization: `Bearer ${session.access_token}`,
+      Authorization: `Bearer ${input.recoveryToken}`,
     },
     body: {
       phone: input.phone,
@@ -81,9 +75,8 @@ export async function submitNewPin(input: ResetPinInput): Promise<{ error: strin
   return { error: null };
 }
 
-/** End the reset session so a verified-but-abandoned reset can't stay logged in. */
+/** Clear the app's local session after the server revokes the account sessions. */
 export async function endResetSession(): Promise<void> {
   if (isDemoAuthEnabled()) return endDemoResetSession();
-
-  await supabase.auth.signOut();
+  await supabase.auth.signOut({ scope: 'local' });
 }

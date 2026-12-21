@@ -72,6 +72,10 @@ Deno.serve(async (req) => {
   if (userError || !userData.user) {
     return jsonResponse({ error: "Sign in to update this incident." }, 401);
   }
+  const access = await userClient.rpc('has_active_profile');
+  if (access.error || access.data !== true) {
+    return jsonResponse({ error: 'Incident updates are unavailable for this session.' }, 403);
+  }
 
   const callerId = userData.user.id;
 

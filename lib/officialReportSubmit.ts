@@ -8,6 +8,8 @@ import {
   readEdgeFunctionErrorMessage,
 } from './edgeFunctionErrors';
 import {
+  buildDerivativeStoragePath,
+  buildStoragePath,
   deletePersistedReportMedia,
   randomUuid,
   totalVideoSeconds,
@@ -17,6 +19,7 @@ import {
 import type { GpsPosition } from './location';
 import type { IncidentType } from './incidentTypes';
 import { notifyReportPublicationChanged } from './reportPublication';
+import type { FieldPhotoReview } from './fieldPhotoReview';
 
 export type OfficialReportMediaPayload = {
   id: string;
@@ -33,6 +36,7 @@ export type OfficialReportMediaPayload = {
 export type CreateOfficialReportInput = {
   reportId?: string;
   operationId?: string;
+  retryExisting?: boolean;
   intakeChannel: 'official_field' | 'hotline_call';
   title?: string;
   description: string;
@@ -45,6 +49,7 @@ export type CreateOfficialReportInput = {
   publishPublicPost?: boolean;
   publicationAcknowledged?: boolean;
   publicPhotoMediaIds?: string[];
+  reviewedPhotos?: Record<string, FieldPhotoReview>;
   markIncidentSensitive?: boolean;
   sensitivityReason?: string | null;
 };
@@ -93,14 +98,24 @@ async function uploadOfficialMedia(
   userId: string,
   reportId: string,
   media: CapturedMedia[],
+  alreadySubmitted: boolean,
 ): Promise<{ uploaded: OfficialReportMediaPayload[]; error: string | null }> {
   const uploaded: OfficialReportMediaPayload[] = [];
 
   for (const item of media) {
-    const { storagePath, displayStoragePath, thumbnailStoragePath, error } = await uploadReportMedia({
+    const { storagePath, displayStoragePath, thumbnailStoragePath, error } = alreadySubmitted ? {
+      storagePath: buildStoragePath(userId, reportId, item),
+      displayStoragePath: item.displayLocalUri ? buildDerivativeStoragePath(userId, reportId, item.id, 'display') : null,
+      thumbnailStoragePath: item.thumbnailLocalUri ? buildDerivativeStoragePath(userId, reportId, item.id, 'thumbnail') : null,
+      error: null,
+    } : await uploadReportMedia({
       userId,
       reportId,
       media: item,
+      getUploadAuthorization: async () => {
+        const { data } = await supabase.auth.getSession();
+        return data.session?.user.id === userId ? `Bearer ${data.session.access_token}` : null;
+      },
     });
     if (error || !storagePath) {
       return {
@@ -162,7 +177,14 @@ export async function submitOfficialReport(
   let uploaded: OfficialReportMediaPayload[] = [];
 
   if (media.length > 0) {
-    const uploadResult = await uploadOfficialMedia(userId, reportId, media);
+    let alreadySubmitted = false;
+    if (input.retryExisting) {
+      const existing = await supabase.from('reports').select('id').eq('id', reportId)
+        .eq('reporter_id', userId).maybeSingle();
+      if (existing.error) return { reportId: null, error: 'Could not check the original submission.', definitiveFailure: false };
+      alreadySubmitted = Boolean(existing.data);
+    }
+    const uploadResult = await uploadOfficialMedia(userId, reportId, media, alreadySubmitted);
     if (uploadResult.error) {
       return { reportId: null, error: uploadResult.error, definitiveFailure: true };
     }
@@ -173,6 +195,7 @@ export async function submitOfficialReport(
     const { data, error, response } = await supabase.functions.invoke(
       'create-official-report',
       {
+        headers: { Authorization: `Bearer ${session.access_token}` },
         body: {
           operationId,
           reportId,
@@ -192,6 +215,7 @@ export async function submitOfficialReport(
           publishPublicPost: input.publishPublicPost ?? false,
           publicationAcknowledged: input.publicationAcknowledged ?? false,
           publicPhotoMediaIds: input.publicPhotoMediaIds ?? [],
+          reviewedPhotos: input.reviewedPhotos ?? {},
           markIncidentSensitive: input.markIncidentSensitive ?? false,
           sensitivityReason: input.sensitivityReason?.trim() || undefined,
         },

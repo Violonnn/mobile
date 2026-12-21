@@ -104,27 +104,30 @@ Deno.serve(async (req) => {
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
 
-  // Supabase generateLink is email-based. We set a hidden login email at registration.
-  const loginEmail = loginEmailForUserId(userId);
-  const { data: authUser } = await adminClient.auth.admin.getUserById(userId);
+  let tokenHash: string;
+  try {
+    // Supabase generateLink is email-based. We set a hidden login email at registration.
+    const loginEmail = loginEmailForUserId(userId);
+    const { data: authUser, error: lookupError } = await adminClient.auth.admin.getUserById(userId);
+    if (lookupError) throw new Error("Could not look up Auth user");
 
-  if (!authUser.user?.email) {
-    await adminClient.auth.admin.updateUserById(userId, {
-      email: loginEmail,
-      email_confirm: true,
+    if (!authUser.user?.email) {
+      const { error: updateError } = await adminClient.auth.admin.updateUserById(userId, {
+        email: loginEmail,
+        email_confirm: true,
+      });
+      if (updateError) throw new Error("Could not set login email");
+    }
+
+    const { data: linkData, error: linkError } = await adminClient.auth.admin.generateLink({
+      type: "magiclink",
+      email: authUser.user?.email ?? loginEmail,
     });
-  }
-
-  const emailForLink = authUser.user?.email ?? loginEmail;
-
-  const { data: linkData, error: linkError } = await adminClient.auth.admin.generateLink({
-    type: "magiclink",
-    email: emailForLink,
-  });
-
-  const tokenHash = linkData?.properties?.hashed_token;
-  if (linkError || !tokenHash) {
-    console.error("verify-login: generateLink failed");
+    const generatedTokenHash = linkData?.properties?.hashed_token;
+    if (linkError || !generatedTokenHash) throw new Error("Could not generate login link");
+    tokenHash = generatedTokenHash;
+  } catch {
+    console.error("verify-login: Auth link unavailable");
     return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
   }
 

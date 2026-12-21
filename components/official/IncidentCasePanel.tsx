@@ -32,6 +32,7 @@ import IncidentPublicationPanel from './IncidentPublicationPanel';
 import ReportPublicationFields from './ReportPublicationFields';
 import {
   getOfficialReportPublicationReview,
+  selectedPhotoReviewVersions,
   type OfficialReportPublicationReview,
 } from '../../lib/reportPublication';
 import { randomUuid } from '../../lib/reportMedia';
@@ -114,7 +115,7 @@ export default function IncidentCasePanel(
         setFindingReviews(reviews);
         setFindingDrafts(Object.fromEntries(reviews.map((review) => [review.reportId, {
           acknowledged: false,
-          photoMediaIds: review.media.filter((item) => item.type === 'photo' && item.isPublicApproved && Boolean(item.safeDisplayUrl || item.privateDisplayUrl)).map((item) => item.mediaId),
+          photoMediaIds: review.media.filter((item) => item.type === 'photo' && item.isPublicApproved && item.safeDisplayUrl && item.reviewVersion).map((item) => item.mediaId),
           approveReporterName: review.reporterNameApproved,
           approveReporterAvatar: review.reporterAvatarApproved,
           approveExactLocation: review.exactLocationApproved,
@@ -212,6 +213,7 @@ export default function IncidentCasePanel(
                 approveReporterAvatar: draft.approveReporterAvatar,
                 approveExactLocation: draft.approveExactLocation,
                 photoMediaIds: draft.photoMediaIds,
+                ...(draft.photoMediaIds.length ? { photoVersions: selectedPhotoReviewVersions(review, draft.photoMediaIds) } : {}),
               };
             })
             : [],
@@ -605,7 +607,6 @@ export default function IncidentCasePanel(
             {findingReviews.map((review, index) => {
               const draft = findingDrafts[review.reportId];
               if (!draft) return null;
-              const reportMedia = incident.media;
               return (
                 <View key={review.reportId} style={styles.card}>
                   <Text style={[styles.subtitle, operationStyles.minimumText]}>
@@ -618,16 +619,13 @@ export default function IncidentCasePanel(
                     showPhotoGuidance={false}
                     acknowledged={draft.acknowledged}
                     onAcknowledgedChange={(value) => editFindingDraft(review.reportId, { acknowledged: value })}
-                    photos={review.media.filter((item) => item.type === 'photo').map((item) => {
-                      const attachment = reportMedia.find((mediaItem) => mediaItem.id === item.mediaId && mediaItem.reportId === review.reportId);
-                      return {
+                    photos={review.media.filter((item) => item.type === 'photo').map((item) => ({
                         mediaId: item.mediaId,
-                        previewUrl: item.safeThumbnailUrl ?? item.privateThumbnailUrl ?? item.safeDisplayUrl ?? item.privateDisplayUrl ?? attachment?.thumbnailUrl ?? attachment?.url ?? null,
-                        fullSizeUrl: item.safeDisplayUrl ?? item.privateDisplayUrl ?? attachment?.url ?? null,
+                        previewUrl: item.safeThumbnailUrl ?? item.safeDisplayUrl,
+                        fullSizeUrl: item.reviewVersion ? item.safeDisplayUrl : null,
                         verified: item.safeCopyVerified,
                         publicApproved: item.isPublicApproved,
-                      };
-                    })}
+                    }))}
                     photoError={review.photoError}
                     selectedPhotoMediaIds={draft.photoMediaIds}
                     onPhotoSelectionChange={(mediaIds) => editFindingDraft(review.reportId, { photoMediaIds: mediaIds })}

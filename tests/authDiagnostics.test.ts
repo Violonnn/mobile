@@ -55,19 +55,25 @@ test('login with a PIN comparison superseded by reset never requests a login lin
   runtime.assertSanitized(await response.text());
 });
 
-test('PIN reset distinguishes storage failure and missing profile and can retry', async () => {
+test('PIN reset sanitizes Auth and storage failures and can retry', async () => {
   const runtime = fixture({
     SUPABASE_URL: 'http://localhost', SUPABASE_ANON_KEY: 'anon-fixture', SUPABASE_SERVICE_ROLE_KEY: token,
   });
   const error = { message: payload };
   let outcome = 'lookup';
+  let resetWrites = 0;
   const client = {
-    auth: { getUser: () => ({ data: { user: { id: 'fixture-user', phone } } }) },
-    rpc(name: string, args: { p_user_id: string; p_phone: string; p_pin_hash: string }) {
-      assert.equal(name, 'reset_pin_and_clear_attempts');
+    auth: { getUser: async () => {
+      if (outcome === 'auth-rejected') throw new Error(payload);
+      return { data: { user: { id: 'fixture-user', phone } } };
+    } },
+    rpc(name: string, args: { p_user_id: string; p_phone: string; p_pin_hash: string; p_session_id: string }) {
+      resetWrites++;
+      assert.equal(name, 'complete_pin_recovery');
       assert.equal(args.p_user_id, 'fixture-user');
       assert.equal(args.p_phone, phone);
       assert.equal(args.p_pin_hash, 'fixture-hash');
+      assert.equal(args.p_session_id, 'fixture-session');
       if (outcome === 'lookup') return { data: null, error };
       if (outcome === 'rejected') throw new Error(payload);
       return { data: outcome === 'success', error: null };
@@ -77,13 +83,21 @@ test('PIN reset distinguishes storage failure and missing profile and can retry'
     '@supabase/supabase-js': { createClient: () => client },
     bcryptjs: { hashSync: () => 'fixture-hash' },
     '../_shared/http.ts': runtime.load('_shared/http.ts'),
-    '../_shared/validation.ts': runtime.load('_shared/validation.ts'),
+    '../_shared/validation.ts': {
+      ...runtime.load('_shared/validation.ts'),
+      verifiedSessionId: () => outcome === 'invalid-session' ? null : 'fixture-session',
+    },
   });
-  for (const [stage, status] of [['lookup', 500], ['missing', 400], ['rejected', 500], ['success', 200]] as const) {
+  for (const [stage, status] of [
+    ['auth-rejected', 500], ['invalid-session', 401], ['lookup', 500], ['missing', 400], ['rejected', 500], ['success', 200],
+  ] as const) {
     outcome = stage;
-    const response = await runtime.request({ phone, pin: '123456' });
+    const previousWrites = resetWrites;
+    const response = await runtime.request({ phone, pin: '123456' }).catch(() => null);
+    assert.ok(response, `Reset must return a sanitized response for ${stage}`);
     runtime.assertSanitized(await response.text());
     assert.equal(response.status, status, stage);
+    assert.equal(resetWrites - previousWrites, ['auth-rejected', 'invalid-session'].includes(stage) ? 0 : 1);
   }
 });
 
@@ -94,6 +108,11 @@ test('PIN login denies authorization when attempt accounting fails or a lock has
     { stage: 'failure', status: 500, matches: false, allowed: true, writes: 1 },
     { stage: 'success', status: 500, matches: true, allowed: true, writes: 1 },
     { stage: 'missing', status: 401, matches: true, allowed: true, writes: 1 },
+    { stage: 'auth-rejected', status: 500, matches: true, allowed: true, writes: 1 },
+    { stage: 'auth-error', status: 500, matches: true, allowed: true, writes: 1 },
+    { stage: 'email-update-error', status: 500, matches: true, allowed: true, writes: 1, emailUpdates: 1 },
+    { stage: 'missing-email', status: 200, matches: true, allowed: true, writes: 1, emailUpdates: 1 },
+    { stage: 'link-rejected', status: 500, matches: true, allowed: true, writes: 1, links: 1 },
     { stage: 'changed-during-link', status: 401, matches: true, allowed: true, writes: 1, links: 1 },
     { stage: 'none', status: 429, matches: true, allowed: false, writes: 1 },
     { stage: 'none', status: 401, matches: false, allowed: true, writes: 1 },
@@ -103,6 +122,7 @@ test('PIN login denies authorization when attempt accounting fails or a lock has
     const error = { message: payload };
     let writes = 0;
     let linkRequests = 0;
+    let emailUpdates = 0;
     const client = {
       from(table: string) {
         return {
@@ -134,9 +154,21 @@ test('PIN login denies authorization when attempt accounting fails or a lock has
         };
       },
       auth: { admin: {
-        getUserById: () => ({ data: { user: { email: 'fixture@example.test' } } }),
-        generateLink: () => {
+        getUserById: async () => {
+          if (scenario.stage === 'auth-rejected') throw new Error(payload);
+          if (scenario.stage === 'auth-error') return { data: { user: null }, error };
+          if (['email-update-error', 'missing-email'].includes(scenario.stage)) {
+            return { data: { user: { email: null } }, error: null };
+          }
+          return { data: { user: { email: 'fixture@example.test' } } };
+        },
+        updateUserById: async () => {
+          emailUpdates++;
+          return { error: scenario.stage === 'email-update-error' ? error : null };
+        },
+        generateLink: async () => {
           linkRequests++;
+          if (scenario.stage === 'link-rejected') throw new Error(payload);
           return { data: { properties: { hashed_token: 'login-fixture-hash' } }, error: null };
         },
       } },
@@ -149,11 +181,13 @@ test('PIN login denies authorization when attempt accounting fails or a lock has
       '../_shared/login-email.ts': runtime.load('_shared/login-email.ts'),
       '../_shared/validation.ts': runtime.load('_shared/validation.ts'),
     });
-    const response = await runtime.request({ phone, pin: '123456' });
+    const response = await runtime.request({ phone, pin: '123456' }).catch(() => null);
+    assert.ok(response, `Login must return a sanitized response for ${scenario.stage}`);
     runtime.assertSanitized(await response.text());
     assert.equal(response.status, scenario.status, scenario.stage);
     assert.equal(writes, scenario.writes);
     assert.equal(linkRequests, scenario.links ?? (scenario.status === 200 ? 1 : 0));
+    assert.equal(emailUpdates, scenario.emailUpdates ?? 0);
   }
 });
 
@@ -211,6 +245,45 @@ function fixture(environment: Record<string, string> = {}) {
     },
   };
 }
+
+test('phone recovery accepts only a fresh Auth verification and issues a session-bound grant', async () => {
+  const runtime = fixture({ SUPABASE_URL: 'http://localhost', SUPABASE_SERVICE_ROLE_KEY: token,
+    SUPABASE_ANON_KEY: 'anon-fixture' });
+  const sessionId = '89bce338-9e59-4bbe-bcaa-a70fe22a6678';
+  const recoveryToken = `fixture.${Buffer.from(JSON.stringify({ session_id: sessionId })).toString('base64url')}.fixture`;
+  let stage = 'limited';
+  let verifications = 0;
+  let grants = 0;
+  const service = { rpc(name: string, args: Record<string, string>) {
+    if (name === 'record_pin_recovery_attempt') return { data: stage !== 'limited', error: null };
+    assert.equal(name, 'issue_pin_recovery_grant');
+    assert.deepEqual({ ...args }, { p_user_id: 'fixture-user', p_phone: phone, p_session_id: sessionId });
+    grants++;
+    return { data: stage === 'accepted', error: stage === 'storage-error' ? { message: payload } : null };
+  } };
+  const auth = { auth: { verifyOtp() {
+    verifications++;
+    return stage === 'invalid' ? { data: {}, error: { message: payload } } : {
+      data: { user: { id: 'fixture-user' }, session: { access_token: recoveryToken } }, error: null,
+    };
+  } } };
+  runtime.load('request-registration-otp/index.ts', {
+    '@supabase/supabase-js': { createClient: (_url: string, key: string) => key === token ? service : auth },
+    '../_shared/http.ts': runtime.load('_shared/http.ts'),
+    '../_shared/registration-otp-limit.ts': {},
+    '../_shared/validation.ts': runtime.load('_shared/validation.ts', {}, { atob }),
+  });
+  for (const [condition, status] of [['limited', 429], ['invalid', 400], ['storage-error', 500], ['accepted', 200]] as const) {
+    stage = condition;
+    const response = await runtime.request({ phone, purpose: 'password_reset', resetCode: otp });
+    const body = await response.text();
+    runtime.assertSanitized(body);
+    assert.equal(response.status, status);
+    assert.equal(JSON.parse(body).recoveryToken, condition === 'accepted' ? recoveryToken : undefined);
+  }
+  assert.equal(verifications, 3);
+  assert.equal(grants, 2);
+});
 
 test('SMS provider failures and successes do not log provider payloads or identifiers', async () => {
   const runtime = fixture({ IPROG_SMS_API_TOKEN: token });

@@ -12,6 +12,7 @@ import {
 } from '../../lib/officialReports';
 import {
   getOfficialReportPublicationReview,
+  selectedPhotoReviewVersions,
   type OfficialReportPublicationReview,
 } from '../../lib/reportPublication';
 import { randomUuid } from '../../lib/reportMedia';
@@ -87,7 +88,7 @@ export default function ReviewDecisionPanel(
       setPublicationReview(review);
       setPublicationAcknowledged(false);
       setSelectedPhotoMediaIds(review.media
-        .filter((item) => item.type === 'photo' && item.isPublicApproved && Boolean(item.safeDisplayUrl || item.privateDisplayUrl))
+        .filter((item) => item.type === 'photo' && item.isPublicApproved && item.safeDisplayUrl && item.reviewVersion)
         .map((item) => item.mediaId));
       setApproveReporterName(review.reporterNameApproved);
       setApproveReporterAvatar(review.reporterAvatarApproved);
@@ -161,6 +162,8 @@ export default function ReviewDecisionPanel(
             approveReporterAvatar: !markSensitive && approveReporterAvatar,
             approveExactLocation: !markSensitive && approveExactLocation,
             photoMediaIds: markSensitive ? [] : selectedPhotoMediaIds,
+            photoVersions: markSensitive || !selectedPhotoMediaIds.length ? {} :
+              selectedPhotoReviewVersions(publicationReview, selectedPhotoMediaIds),
             markIncidentSensitive: markSensitive,
             sensitivityReason: markSensitive ? sensitivityReason : null,
           }
@@ -211,17 +214,14 @@ export default function ReviewDecisionPanel(
     .filter((item) => item.type === 'photo')
     .map((item) => ({
       mediaId: item.mediaId,
-      previewUrl: item.safeThumbnailUrl ?? item.safeDisplayUrl ??
-        detail.media.find((attachment) => attachment.id === item.mediaId)?.thumbnailUrl ??
-        detail.media.find((attachment) => attachment.id === item.mediaId)?.url ?? null,
-      fullSizeUrl: item.safeDisplayUrl ?? item.privateDisplayUrl ??
-        detail.media.find((attachment) => attachment.id === item.mediaId)?.url ?? null,
+      previewUrl: item.safeThumbnailUrl ?? item.safeDisplayUrl,
+      fullSizeUrl: item.reviewVersion ? item.safeDisplayUrl : null,
       verified: item.safeCopyVerified,
       publicApproved: item.isPublicApproved,
     }));
   const initialSelectedPhotoIds = (publicationReview?.media ?? [])
     .filter((item) => item.type === 'photo' && item.isPublicApproved &&
-      Boolean(item.safeDisplayUrl || item.privateDisplayUrl))
+      item.safeDisplayUrl && item.reviewVersion)
     .map((item) => item.mediaId)
     .sort();
   const currentSelectedPhotoIds = [...selectedPhotoMediaIds].sort();

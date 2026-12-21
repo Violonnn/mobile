@@ -4,7 +4,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Animated,
+  Modal,
   PanResponder,
+  ScrollView,
   View,
   Text,
   TouchableOpacity,
@@ -28,7 +30,7 @@ import { ReportEngagementProvider } from '../../components/report/ReportEngageme
 import { useOfficialReportQueue } from '../../hooks/useOfficialReports';
 import { officialReportMapMarker } from '../../components/map/officialMapReports';
 import { officialLabel } from '../../lib/reportLifecycle';
-import { useReports } from '../../hooks/useReports';
+import { useMayorMapReports } from '../../hooks/useMayorMapReports';
 import { useResources } from '../../hooks/useResources';
 import { useEvacuationCenters } from '../../hooks/useEvacuationCenters';
 import { useOfficialPortal } from '../../context/OfficialPortalContext';
@@ -63,12 +65,7 @@ export default function OfficialMapScreen() {
   const scopeBarangayId = scope?.barangay_id ?? null;
   const barangayFilter =
     officialKind === 'BDRRMO' ? scopeBarangayId : null;
-  const residentReports = useReports({
-    enabled: officialKind === 'Mayor',
-    realtime: officialKind === 'Mayor',
-    barangayId: barangayFilter,
-    includePending: false,
-  });
+  const residentReports = useMayorMapReports(officialKind === 'Mayor');
 
   const officialReports = useOfficialReportQueue(officialKind === 'Mayor' ? null : scope);
   const markers = useMemo(() => officialKind === 'Mayor' ? residentReports.reports : officialReports.reports.map(officialReportMapMarker).filter((marker): marker is MapReportMarker => marker !== null), [officialKind, residentReports.reports, officialReports.reports]);
@@ -314,8 +311,12 @@ export default function OfficialMapScreen() {
 
   const openHighlightedReportDetails = useCallback(() => {
     if (!highlightedReport) return;
+    if (officialKind === 'Mayor') {
+      router.push(`/official/${highlightedReport.id}` as Href);
+      return;
+    }
     setSelectedReportIds([highlightedReport.id]);
-  }, [highlightedReport]);
+  }, [highlightedReport, officialKind, router]);
 
   useEffect(() => {
     escalatedPanelTranslateY.setValue(
@@ -543,12 +544,24 @@ export default function OfficialMapScreen() {
             />
           ) : null}
 
-          <ReportMapDetailSheet
-            visible={selectedReports.length > 0}
-            reports={selectedReports}
-            statusPresentation={reportPresentation}
-            onClose={() => setSelectedReportIds([])}
-          />
+          <Modal visible={selectedReports.length > 0} animationType='slide' onRequestClose={() => setSelectedReportIds([])}>
+            <SafeAreaView style={officialStyles.container}>
+              <ScrollView contentContainerStyle={officialStyles.scrollContent}>
+                <TouchableOpacity accessibilityRole='button' onPress={() => setSelectedReportIds([])}>
+                  <Text style={officialStyles.stateTitle}>Back to map</Text>
+                </TouchableOpacity>
+                {selectedReports.map((report) => (
+                  <TouchableOpacity key={report.id} accessibilityRole='button' style={officialStyles.card} onPress={() => {
+                    setSelectedReportIds([]);
+                    router.push(`/official/${report.id}` as Href);
+                  }}>
+                    <Text style={officialStyles.stateTitle}>{report.title}</Text>
+                    <Text style={officialStyles.stateBody}>{report.description}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            </SafeAreaView>
+          </Modal>
         </View>
       </ReportEngagementProvider>
     );

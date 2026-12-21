@@ -110,3 +110,14 @@ export function normalizePhilippinePhone(phone: string): string {
   if (trimmed.startsWith("+")) return trimmed;
   return trimmed;
 }
+// Use only with an access token already validated by Auth or returned by verifyOtp.
+export function verifiedSessionId(accessToken: string): string | null {
+  try {
+    const payload = accessToken.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const sessionId: unknown = JSON.parse(atob(payload)).session_id;
+    return typeof sessionId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sessionId) ? sessionId : null;
+  } catch {
+    return null;
+  }
+}

@@ -18,7 +18,7 @@ import { formatInviteKind } from './invites';
 import { isIncidentType, type IncidentType } from './incidentTypes';
 import { isProfilePhotoSchemaMissing } from './schemaCompatibility';
 import { resolveSignedMediaUrls } from './mediaUrlCache';
-import { notifyReportPublicationChanged, processPublicReportPhoto } from './reportPublication';
+import { notifyReportPublicationChanged } from './reportPublication';
 import { deriveLifecycle, hasCurrentResponseAction, type LifecycleFacts, type LifecycleSummary, type ReviewOutcome } from './reportLifecycle';
 import { allowedIncidentActions, callReportFlowRpc, fetchIncidentCaseDetail, validateFlowText, type IncidentAction, type IncidentCaseDetail } from './incidentCases';
 
@@ -258,6 +258,7 @@ export type ReportPublicationDecision = {
   approveReporterAvatar?: boolean;
   approveExactLocation?: boolean;
   photoMediaIds?: string[];
+  photoVersions?: Record<string, string>;
   markIncidentSensitive?: boolean;
   sensitivityReason?: string | null;
 };
@@ -292,11 +293,8 @@ export async function reviewOfficialReport(input: {
   if (!isValidReportId(input.reportId)) return { error: 'Invalid report id.' };
   if (validationError) return { error: validationError };
 
-  if (publication.publish) {
-    for (const mediaId of selectedPhotos) {
-      const prepared = await processPublicReportPhoto(input.reportId, mediaId);
-      if (prepared.error) return prepared;
-    }
+  if (selectedPhotos.some((mediaId) => !publication.photoVersions?.[mediaId])) {
+    return { error: 'Reload and review each selected photo before publishing.' };
   }
 
   try {
@@ -314,6 +312,7 @@ export async function reviewOfficialReport(input: {
       p_approve_reporter_avatar: publication.approveReporterAvatar ?? false,
       p_approve_exact_location: publication.approveExactLocation ?? false,
       p_photo_media_ids: selectedPhotos,
+      p_photo_versions: publication.photoVersions ?? {},
       p_publication_acknowledged: publication.publicationAcknowledged ?? false,
       p_mark_incident_sensitive: publication.markIncidentSensitive ?? false,
       p_sensitivity_reason: publication.sensitivityReason?.trim() || null,

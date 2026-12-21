@@ -86,6 +86,8 @@ import IncidentCasePanel from '../../components/official/IncidentCasePanel';
 import IncidentPublicationPanel from '../../components/official/IncidentPublicationPanel';
 import ReportStatusSummary from '../../components/official/ReportStatusSummary';
 import IncidentTypeBadge from '../../components/report/IncidentTypeBadge';
+import MayorSituationDetail from '../../components/official/MayorSituationDetail';
+import ResidentReportRequests from '../../components/official/ResidentReportRequests';
 import { ReporterAvatar } from '../../components/report/ReporterAvatar';
 import ReportBarangayPicker from '../../components/report/ReportBarangayPicker';
 import ReportLocationPicker from '../../components/report/ReportLocationPicker';
@@ -157,6 +159,11 @@ function timelineLabel(event: {
 }
 
 export default function OfficialReportDetailScreen() {
+  const { officialKind } = useOfficialPortal();
+  return officialKind === 'Mayor' ? <MayorSituationDetail /> : <OperationalReportDetailScreen />;
+}
+
+function OperationalReportDetailScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ id?: string }>();
   const reportId = typeof params.id === 'string' ? params.id : undefined;
@@ -1562,16 +1569,7 @@ export default function OfficialReportDetailScreen() {
                   )
                   : null}
 
-                {kind === 'Mayor'
-                  ? (
-                    <View style={styles.readOnlyBanner}>
-                      <Text style={styles.readOnlyText}>
-                        Mayor view is read-only. Status changes and reporter
-                        contact are not available.
-                      </Text>
-                    </View>
-                  )
-                  : null}
+                {isResponseOfficial ? <ResidentReportRequests key={detail.id} reportId={detail.id} /> : null}
               </>
             )
             : null}

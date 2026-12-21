@@ -8,6 +8,7 @@ import {
 } from '../../lib/officialReports';
 import {
   getOfficialReportPublicationReview,
+  selectedPhotoReviewVersions,
   type OfficialReportPublicationReview,
 } from '../../lib/reportPublication';
 import { randomUuid } from '../../lib/reportMedia';
@@ -72,7 +73,7 @@ function LinkIncidentSheetForm(
       setError(candidateResult.error ?? reviewResult.error);
       if (reviewResult.review) {
         setSelectedPhotoMediaIds(reviewResult.review.media
-          .filter((item) => item.type === 'photo' && item.isPublicApproved && Boolean(item.safeDisplayUrl || item.privateDisplayUrl))
+          .filter((item) => item.type === 'photo' && item.isPublicApproved && item.safeDisplayUrl && item.reviewVersion)
           .map((item) => item.mediaId));
         setApproveReporterName(reviewResult.review.reporterNameApproved);
         setApproveReporterAvatar(reviewResult.review.reporterAvatarApproved);
@@ -125,6 +126,8 @@ function LinkIncidentSheetForm(
           approveReporterAvatar: !markSensitive && approveReporterAvatar,
           approveExactLocation: !markSensitive && approveExactLocation,
           photoMediaIds: markSensitive || !publicationReview.canPublish ? [] : selectedPhotoMediaIds,
+          photoVersions: markSensitive || !publicationReview.canPublish || !selectedPhotoMediaIds.length ? {} :
+            selectedPhotoReviewVersions(publicationReview, selectedPhotoMediaIds),
           markIncidentSensitive: markSensitive,
           sensitivityReason: markSensitive ? sensitivityReason : null,
         },
@@ -280,8 +283,8 @@ function LinkIncidentSheetForm(
                 photos={publicationReview.canPublish
                   ? publicationReview.media.filter((item) => item.type === 'photo').map((item) => ({
                     mediaId: item.mediaId,
-                    previewUrl: item.safeThumbnailUrl ?? item.privateThumbnailUrl ?? item.safeDisplayUrl ?? item.privateDisplayUrl,
-                    fullSizeUrl: item.safeDisplayUrl ?? item.privateDisplayUrl,
+                    previewUrl: item.safeThumbnailUrl ?? item.safeDisplayUrl,
+                    fullSizeUrl: item.reviewVersion ? item.safeDisplayUrl : null,
                     verified: item.safeCopyVerified,
                     publicApproved: item.isPublicApproved,
                   }))

@@ -24,6 +24,7 @@ export type PublicPhotoInput = {
   sourceStoragePath: string;
   displaySourcePath: string;
   thumbnailSourcePath: string;
+  reviewedSources?: { display: string; thumbnail: string };
 };
 
 export type ProcessedPublicPhoto = {
@@ -169,6 +170,12 @@ export async function processPublicPhotoDerivatives(
   const thumbnailDownload = await downloadObject(admin, input.thumbnailSourcePath, MAX_THUMBNAIL_BYTES, 'image/jpeg');
   if (!displayDownload || !thumbnailDownload) {
     return { processed: null, error: 'A JPEG display and thumbnail copy are required before publication.' };
+  }
+  if (input.reviewedSources && (
+    await sha256(displayDownload.bytes) !== input.reviewedSources.display ||
+    await sha256(thumbnailDownload.bytes) !== input.reviewedSources.thumbnail
+  )) {
+    return { processed: null, error: 'A selected photo changed. Open the preview and review it again.' };
   }
 
   let safeDisplay: ReturnType<typeof sanitizePublicJpeg>;

@@ -286,6 +286,46 @@ select is(
   (select count(*) from storage.objects where bucket_id = 'report-media' and name = 'f1000000-0000-4000-8000-000000000001/draft.jpg'),
   1::bigint, 'Active reporter retains own-folder draft access'
 );
+select throws_ok(
+  $$update public.report_media set position = 1 where report_id = 'f3000000-0000-4000-8000-000000000002'$$,
+  '42501', null, 'Owner cannot change submitted evidence metadata'
+);
+select throws_ok(
+  $$delete from public.report_media where report_id = 'f3000000-0000-4000-8000-000000000002'$$,
+  '42501', null, 'Owner cannot delete submitted evidence metadata'
+);
+select lives_ok($test$do $$ begin
+  update storage.objects set name = name || '.changed' where bucket_id = 'report-media'
+    and name like '%/f3000000-0000-4000-8000-000000000002/%';
+  if found then raise exception 'Submitted objects changed'; end if;
+  delete from storage.objects where bucket_id = 'report-media'
+    and name like '%/f3000000-0000-4000-8000-000000000002/%';
+  if found then raise exception 'Submitted objects deleted'; end if;
+end $$ $test$, 'Owner cannot replace or delete submitted evidence objects');
+select lives_ok($$insert into storage.objects(bucket_id, name) values
+  ('report-media', 'f1000000-0000-4000-8000-000000000001/retry-draft.jpg')$$,
+  'Owner can still stage an unsubmitted object');
+select is(public.request_resident_report_change('f6000000-0000-4000-8000-000000000001',
+  'f3000000-0000-4000-8000-000000000002', 'correction', 'Synthetic correction'),
+  'f6000000-0000-4000-8000-000000000001'::uuid, 'Owner can request a correction');
+select is(public.request_resident_report_change('f6000000-0000-4000-8000-000000000001',
+  'f3000000-0000-4000-8000-000000000002', 'correction', 'Synthetic correction'),
+  'f6000000-0000-4000-8000-000000000001'::uuid, 'Owner can safely retry the same request');
+select is(public.request_resident_report_change('f6000000-0000-4000-8000-000000000003',
+  'f3000000-0000-4000-8000-000000000002', 'withdrawal', 'Synthetic withdrawal'),
+  'f6000000-0000-4000-8000-000000000003'::uuid, 'Owner can request withdrawal');
+select is((select count(*) from public.report_media where report_id = 'f3000000-0000-4000-8000-000000000002'),
+  1::bigint, 'A withdrawal request preserves submitted evidence');
+select set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-000000000002', true);
+select throws_ok($$select public.request_resident_report_change('f6000000-0000-4000-8000-000000000002',
+  'f3000000-0000-4000-8000-000000000002', 'withdrawal', 'Synthetic request')$$,
+  '42501', null, 'Another resident cannot request withdrawal');
+select throws_ok($$select count(*) from public.resident_report_change_requests$$,
+  '42501', null, 'Another resident cannot read private requests');
+select throws_ok($$select * from public.list_resident_report_change_requests('f3000000-0000-4000-8000-000000000002')$$,
+  '42501', null, 'Resident cannot use the official requests projection');
+select throws_ok($$update public.report_media set position = 1 where report_id = 'f3000000-0000-4000-8000-000000000002'$$,
+  '42501', null, 'Another resident cannot make submitted metadata changes');
 select set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-000000000007', true);
 select is(
   (select count(*) from storage.objects where bucket_id = 'report-media' and name = 'f1000000-0000-4000-8000-000000000007/draft.jpg'),
@@ -293,6 +333,8 @@ select is(
 );
 
 select set_config('request.jwt.claim.sub', 'f1000000-0000-4000-8000-000000000003', true);
+select is((select reason from public.list_resident_report_change_requests('f3000000-0000-4000-8000-000000000002') where kind = 'correction'),
+  'Synthetic correction', 'Scoped officer sees one request after an identical retry');
 select is(
   (select can_contact from public.preview_reporter_contact('f3000000-0000-4000-8000-000000000002')),
   true, 'Local BDRRMO retains allowed contact preview'

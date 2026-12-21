@@ -69,6 +69,8 @@ Deno.serve(async (req) => {
   const userClient = createClient(url, anon, { global: { headers: { Authorization: authHeader } }, auth: { persistSession: false, autoRefreshToken: false } });
   const { data: userData, error: userError } = await userClient.auth.getUser();
   if (userError || !userData.user) return jsonResponse({ error: "Sign in to publish." }, 401);
+  const access = await userClient.rpc('has_active_profile');
+  if (access.error || access.data !== true) return jsonResponse({ error: 'Publication is unavailable for this session.' }, 403);
   let payload: unknown;
   try { payload = await req.json(); } catch { return jsonResponse({ error: "Invalid request body." }, 400); }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {

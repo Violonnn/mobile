@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Keyboard } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
 import { goBackOrReplace } from '../lib/navigation';
-import { clearDemoOtpState, isDemoAuthEnabled } from '../lib/demoAuth';
+import { clearDemoOtpState } from '../lib/demoAuth';
 import {
   endResetSession,
   requestPasswordResetOtp,
@@ -87,8 +87,8 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
   const [submitting, setSubmitting] = useState(() => options.initialSubmitting ?? false);
 
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  // True once verifyOtp has minted a session that must be signed out on exit.
-  const hasResetSessionRef = useRef(false);
+  // Keep recovery authorization in memory and outside the app Auth session.
+  const recoveryTokenRef = useRef<string | null>(null);
   // Demo verification is intentionally local and never mints a Supabase session.
   const hasLocalVerificationRef = useRef(options.initialVerified ?? false);
 
@@ -137,14 +137,11 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
     [clearCooldownTimer],
   );
 
-  // Clean up the timer and sign out any lingering reset session on unmount.
+  // Drop the recovery bearer and timer on unmount.
   useEffect(() => {
     return () => {
       if (cooldownRef.current) clearInterval(cooldownRef.current);
-      if (hasResetSessionRef.current) {
-        endResetSession();
-        hasResetSessionRef.current = false;
-      }
+      recoveryTokenRef.current = null;
       clearDemoOtpState('password_reset');
     };
   }, []);
@@ -191,6 +188,7 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
 
       setOtp('');
       setOtpAttempts(0);
+      recoveryTokenRef.current = null;
       hasLocalVerificationRef.current = false;
       setOtpSentPhone(cleanedPhone);
       if (result.sendCount === undefined) {
@@ -243,11 +241,10 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
     setVerifyingOTP(true);
     setOtpError('');
     try {
-      const { error } = await verifyPasswordResetOtp(e164Number, otp);
+      const { error, recoveryToken } = await verifyPasswordResetOtp(e164Number, otp);
       if (error) throw new Error(error);
 
-      // Session now exists only to authorize the PIN reset — never the app.
-      hasResetSessionRef.current = !isDemoAuthEnabled();
+      recoveryTokenRef.current = recoveryToken;
       hasLocalVerificationRef.current = true;
       setOtpAttempts(0);
       setStep(2);
@@ -285,11 +282,13 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
 
       setSubmitting(true);
       try {
-        const { error } = await submitNewPin({ phone: e164Number, pin: submittedPin });
+        const { error } = await submitNewPin({
+          phone: e164Number, pin: submittedPin, recoveryToken: recoveryTokenRef.current,
+        });
         if (error) throw new Error(error);
 
         // Reset succeeded: drop the session and send the user to log in fresh.
-        hasResetSessionRef.current = false;
+        recoveryTokenRef.current = null;
         hasLocalVerificationRef.current = false;
         await endResetSession();
         await setSavedPhone(phoneDigits);
@@ -304,9 +303,8 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
         // A dead session means the reset proof expired — re-verify with a code.
         const needsReverify = /session expired|verify your phone/i.test(message);
         if (needsReverify) {
-          hasResetSessionRef.current = false;
+          recoveryTokenRef.current = null;
           hasLocalVerificationRef.current = false;
-          await endResetSession();
           setOtp('');
           setStep(1);
         }
@@ -325,11 +323,7 @@ export function useForgotPasswordFlow(options: ForgotPasswordFlowOptions = {}) {
       return true;
     }
 
-    // Leaving the flow entirely: never leave a reset session behind.
-    if (hasResetSessionRef.current) {
-      endResetSession();
-      hasResetSessionRef.current = false;
-    }
+    recoveryTokenRef.current = null;
     goBackOrReplace(router, fallbackRoute);
     return true;
   }, [fallbackRoute, router, step]);

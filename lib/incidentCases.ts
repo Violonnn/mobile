@@ -8,7 +8,7 @@ import type {
 } from './reportLifecycle';
 import { hasCurrentResponseAction } from './reportLifecycle';
 import { supabase } from './supabase';
-import { getOfficialReportPublicationReview, notifyReportPublicationChanged, processPublicReportPhoto } from './reportPublication';
+import { getOfficialReportPublicationReview, notifyReportPublicationChanged } from './reportPublication';
 import { resolveSignedMediaUrls } from './mediaUrlCache';
 
 export type IncidentAction =
@@ -457,6 +457,7 @@ export async function recordIncidentFinding(
       approveReporterAvatar: boolean;
       approveExactLocation: boolean;
       photoMediaIds: string[];
+      photoVersions?: Record<string, string>;
     }[];
     markIncidentSensitive?: boolean;
     sensitivityReason?: string | null;
@@ -468,14 +469,8 @@ export async function recordIncidentFinding(
     validateFlowText(input.sensitivityReason, Boolean(input.markIncidentSensitive), 280);
   if (validationError) return { error: validationError };
   const publications = input.reportPublications ?? [];
-  if (input.finding === 'confirmed' && !input.markIncidentSensitive) {
-    for (const publication of publications) {
-      if (!publication.publish) continue;
-      for (const mediaId of publication.photoMediaIds) {
-        const result = await processPublicReportPhoto(publication.reportId, mediaId);
-        if (result.error) return result;
-      }
-    }
+  if (publications.some((publication) => publication.photoMediaIds.some((id) => !publication.photoVersions?.[id]))) {
+    return { error: 'Reload and review each selected photo before publishing.' };
   }
   const operationId = input.operationId ?? (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -635,9 +630,10 @@ export function reopenIncident(
   );
 }
 
-export function setReportMediaPublic(input: { mediaId: string; makePublic: boolean; reason?: string | null }) {
+export function setReportMediaPublic(input: { mediaId: string; makePublic: boolean; reason?: string | null; reviewVersion?: string }) {
   return notifyAfterPublicationChange(incidentMutation('set_report_media_public', 'p_media_id', input.mediaId,
-    { p_make_public: input.makePublic, p_reason: input.reason?.trim() || null }, validateFlowText(input.reason)));
+    { p_make_public: input.makePublic, p_reason: input.reason?.trim() || null,
+      p_review_version: input.reviewVersion ?? null }, validateFlowText(input.reason)));
 }
 
 export function setIncidentSensitive(input: { incidentCaseId: string; isSensitive: boolean; reason: string }) {

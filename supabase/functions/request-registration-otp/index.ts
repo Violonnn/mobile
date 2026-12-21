@@ -11,6 +11,7 @@ import {
   isValidE164Phone,
   rejectExtraKeys,
   trimText,
+  verifiedSessionId,
 } from "../_shared/validation.ts";
 
 const PROFILE_EXISTS_ERROR = 'This phone number is already registered.';
@@ -23,6 +24,7 @@ type Payload = {
   phone?: string;
   statusOnly?: boolean;
   purpose?: string;
+  resetCode?: string;
 };
 
 type AllowedSend = { sendCount: number };
@@ -186,6 +188,30 @@ async function handlePasswordResetOtp(
   return otpSendSuccess(limitResult.sendCount);
 }
 
+async function verifyPasswordResetOtp(adminClient: SupabaseClient, authClient: SupabaseClient, phone: string, code: string) {
+  const invalid = () => jsonResponse({ error: 'Invalid or expired OTP. Please request a new code.' }, 400);
+  try {
+    const attempt = await adminClient.rpc('record_pin_recovery_attempt', { p_phone: phone });
+    if (attempt.error) throw new Error('Recovery attempt unavailable');
+    if (attempt.data !== true) {
+      return jsonResponse({ error: 'Too many verification attempts. Please try again later.' }, 429);
+    }
+    const { data, error } = await authClient.auth.verifyOtp({ phone, token: code, type: 'sms' });
+    if (error || !data.session || !data.user) return invalid();
+    const sessionId = verifiedSessionId(data.session.access_token);
+    if (!sessionId) return invalid();
+    const grant = await adminClient.rpc('issue_pin_recovery_grant', {
+      p_user_id: data.user.id, p_phone: phone, p_session_id: sessionId,
+    });
+    if (grant.error) throw new Error('Recovery grant unavailable');
+    if (grant.data !== true) return invalid();
+    return jsonResponse({ recoveryToken: data.session.access_token }, 200);
+  } catch {
+    console.error('request-registration-otp: reset verification unavailable');
+    return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "POST") {
     return jsonResponse({ error: "Method not allowed" }, 405);
@@ -210,6 +236,7 @@ Deno.serve(async (req) => {
     "phone",
     "statusOnly",
     "purpose",
+    "resetCode",
   ]);
   if (extraFieldsError) {
     return jsonResponse({ error: "Invalid request." }, 400);
@@ -241,8 +268,20 @@ Deno.serve(async (req) => {
   });
 
   if (purpose === "password_reset") {
+    if (rawPayload.resetCode !== undefined) {
+      if (statusOnly || typeof rawPayload.resetCode !== 'string' || !/^\d{6}$/.test(rawPayload.resetCode)) {
+        return jsonResponse({ error: 'Enter the complete 6-digit OTP.' }, 400);
+      }
+      const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
+      if (!anonKey) return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
+      const authClient = createClient(supabaseUrl, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      return await verifyPasswordResetOtp(adminClient, authClient, phone, rawPayload.resetCode);
+    }
     return await handlePasswordResetOtp(adminClient, phone, statusOnly);
   }
 
+  if (rawPayload.resetCode !== undefined) return jsonResponse({ error: 'Invalid request.' }, 400);
   return await handleRegistrationOtp(adminClient, phone, statusOnly);
 });

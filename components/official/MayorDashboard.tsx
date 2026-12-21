@@ -20,7 +20,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import InteractiveMap from '../map/InteractiveMap';
 import MdrrmoHeader from './MdrrmoHeader';
 import { useMayorAnalytics } from '../../hooks/useMayorAnalytics';
-import { useReports } from '../../hooks/useReports';
+import { useMayorMapReports } from '../../hooks/useMayorMapReports';
 import { formatIncidentType } from '../../lib/incidentTypes';
 import {
   fetchMayorWatchlist,
@@ -81,15 +81,6 @@ function formatTimelineTime(value: string): string {
       hour12: true,
     })
     .replace(' ', '');
-}
-
-function reporterName(report: MapReportMarker): string {
-  const fullName = [report.reporter.firstName, report.reporter.lastName]
-    .filter(Boolean)
-    .join(' ')
-    .trim();
-
-  return fullName || 'Resident';
 }
 
 function incidentLabel(report: MapReportMarker): string {
@@ -272,11 +263,7 @@ export default function MayorDashboard({
   const [watchlistLoading, setWatchlistLoading] = useState(false);
   const [watchlistRefreshing, setWatchlistRefreshing] = useState(false);
   const [watchlistError, setWatchlistError] = useState<string | null>(null);
-  const { reports: mapReports, error: mapError } = useReports({
-    realtime: true,
-    includePending: false,
-    includeLatestActivity: true,
-  });
+  const { reports: mapReports, error: mapError } = useMayorMapReports();
 
   // Keep the dashboard totals municipal-wide while the hero filters control its map and count.
   const {
@@ -581,7 +568,7 @@ export default function MayorDashboard({
                         {activeMapReport.description.trim() || 'No additional report details were provided.'}
                       </Text>
                       <Text style={commandStyles.activeIncidentQuoteSource} numberOfLines={1}>
-                        {reporterName(activeMapReport)} - {formatTimelineTime(activeMapReport.created_at)}
+                        {formatTimelineTime(activeMapReport.created_at)}
                       </Text>
                     </View>
                   </View>

@@ -298,6 +298,10 @@ Deno.serve(async (req) => {
   if (userError || !userData.user) {
     return jsonResponse({ error: "Sign in to submit a report." }, 401);
   }
+  const access = await userClient.rpc('has_active_profile');
+  if (access.error || access.data !== true) {
+    return jsonResponse({ error: 'Report submission is unavailable for this session.' }, 403);
+  }
 
   const reporterId = userData.user.id;
 

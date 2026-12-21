@@ -6,6 +6,7 @@ import { colors, spacing } from '../../styles/theme';
 import ReportStatusTimeline from './ReportStatusTimeline';
 import ReportOutcomeNotice from './ReportOutcomeNotice';
 import ResidentReportTimeline from './ResidentReportTimeline';
+import ResidentReportChangeRequest from './ResidentReportChangeRequest';
 
 /** Mount only for the resident's own report; the RPC independently enforces ownership. */
 export default function ResidentReportProgress({
@@ -57,6 +58,7 @@ export default function ResidentReportProgress({
     {loading ? <ActivityIndicator color={colors.primary} accessibilityLabel='Loading report activity' />
       : error ? <View><Text accessibilityRole='alert' style={{ color: colors.text }}>{error}</Text><TouchableOpacity accessibilityRole='button' onPress={() => setRetry((value) => value + 1)} style={{ paddingVertical: spacing.md }}><Text style={{ color: colors.primary }}>Retry activity</Text></TouchableOpacity></View>
       : !report.isPending && <ResidentReportTimeline entries={entries} currentStatusTone={currentStatusTone} />}
+    {!report.isPending && <ResidentReportChangeRequest key={report.id} reportId={report.id} />}
   </View>;
 }
 

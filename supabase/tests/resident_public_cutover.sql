@@ -158,7 +158,30 @@ select is((select count(*) from public.reports where id::text like 'b3000000-%')
 select is((select count(*) from public.report_media where report_id=pg_temp.public_id(3,1)),0::bigint,'Mayor has no raw evidence access');
 select is(public.can_read_report_media_path(pg_temp.public_id(1,1)::text||'/'||pg_temp.public_id(3,1)::text||'/'||pg_temp.public_id(5,1)::text||'/original.jpg'),false,'Mayor cannot sign original evidence');
 select ok((select count(*) from public.report_totals_by_barangay where barangay_id=pg_temp.public_id(2,1))>0,'Existing Mayor aggregate chart remains usable');
+select ok((select count(*) > 0 and bool_and(address_text is null) from public.list_mayor_watchlist()),
+  'Mayor watchlist returns eligible results without addresses');
+select is((select total_count from public.list_mayor_situations(pg_temp.public_id(2,1), null, null, 1, 0)),
+  (select sum(report_count)::bigint from public.report_totals_by_barangay where barangay_id=pg_temp.public_id(2,1)),
+  'Mayor receives the eligible situation count through the projection');
+select ok((select id from public.list_mayor_situations(null, null, null, 1, 0)) <>
+  (select id from public.list_mayor_situations(null, null, null, 1, 1)), 'Mayor situation pages are distinct');
+select is((select count(*) from public.list_mayor_situations(null, null, 'Secret operational note')), 0::bigint,
+  'Mayor search does not match private event text');
+select ok((select bool_and(address_text is null and reporter_name is null)
+  from public.list_mayor_situations()), 'Mayor list omits addresses and reporter names');
+select is(jsonb_array_length(public.get_mayor_situation(pg_temp.public_id(3,1))->'photoPaths'), 0,
+  'Mayor detail suppresses revoked photos');
+select ok(public.get_mayor_situation(pg_temp.public_id(3,1))->>'title' is not null,
+  'Mayor detail remains available independently of source access');
+select is((select count(*) from public.list_mayor_situation_map() where id=pg_temp.public_id(3,1)), 0::bigint,
+  'Sensitive situations do not appear as approximate map points');
 select set_config('request.jwt.claim.sub',pg_temp.public_id(1,6)::text,true);
+select throws_ok($$select * from public.list_mayor_watchlist()$$,
+  '42501', null, 'Other office cannot use the Mayor watchlist');
+select throws_ok($$select public.get_mayor_situation(pg_temp.public_id(3,1))$$,
+  '42501', null, 'Other office cannot use the Mayor detail projection');
+select throws_ok($$select * from public.list_mayor_situation_map()$$,
+  '42501', null, 'Other office cannot use the Mayor map projection');
 select is((select count(*) from public.reports where id=pg_temp.public_id(3,1)),0::bigint,'Other barangay officer cannot read source evidence out of scope');
 select throws_ok($$select public.set_incident_sensitive(pg_temp.public_id(4,1),false,'Other office attempt')$$,'42501',null,'Other office cannot change publication settings');
 

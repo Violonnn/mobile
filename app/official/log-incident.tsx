@@ -48,6 +48,7 @@ import { WorkflowChoices } from '../../components/official/WorkflowForm';
 import { submitOfficialReport } from '../../lib/officialReportSubmit';
 import type { IncidentType } from '../../lib/incidentTypes';
 import ReportPublicationFields from '../../components/official/ReportPublicationFields';
+import { readFieldPhotoReview, type FieldPhotoReview } from '../../lib/fieldPhotoReview';
 
 type Step = 'location' | 'attachments' | 'details' | 'retry' | 'done';
 
@@ -92,6 +93,8 @@ export function OfficialReportForm({
   const [createdReportId, setCreatedReportId] = useOfficialDraftField<string | null>(`${slot}:createdReportId`, null);
   const [publicationAcknowledged, setPublicationAcknowledged] = useOfficialDraftField(`${slot}:publicationAcknowledged`, false);
   const [publicPhotoMediaIds, setPublicPhotoMediaIds] = useOfficialDraftField<string[]>(`${slot}:publicPhotoMediaIds`, []);
+  const [reviewedPhotos, setReviewedPhotos] = useOfficialDraftField<Record<string, FieldPhotoReview>>(`${slot}:reviewedPhotos`, {});
+  const photoSelectionRequest = useRef(0);
   const [markIncidentSensitive, setMarkIncidentSensitive] = useOfficialDraftField(`${slot}:sensitive`, false);
   const [sensitivityReason, setSensitivityReason] = useOfficialDraftField(`${slot}:sensitivityReason`, '');
   const [publicAvailable, setPublicAvailable] = useOfficialDraftField(`${slot}:publicAvailable`, false);
@@ -285,7 +288,7 @@ export function OfficialReportForm({
       return;
     }
     const publishPublicPost = intakeChannel === 'official_field' && !markIncidentSensitive;
-    if (publishPublicPost && !publicationAcknowledged) {
+    if (publishPublicPost && (!publicationAcknowledged || publicPhotoMediaIds.some((id) => !reviewedPhotos[id]))) {
       setError('Review the report text and selected photos before publishing.');
       return;
     }
@@ -307,6 +310,7 @@ export function OfficialReportForm({
       result = await submitOfficialReport({
       reportId: submissionIdentity.reportId,
       operationId: submissionIdentity.operationId,
+      retryExisting: step === 'retry' && retryOutcome === 'ambiguous',
       intakeChannel,
       title,
       description,
@@ -321,6 +325,7 @@ export function OfficialReportForm({
       publishPublicPost,
       publicationAcknowledged,
       publicPhotoMediaIds: publishPublicPost ? publicPhotoMediaIds : [],
+      reviewedPhotos: publishPublicPost ? reviewedPhotos : {},
       markIncidentSensitive: intakeChannel === 'official_field' && markIncidentSensitive,
       sensitivityReason: markIncidentSensitive ? sensitivityReason : null,
       });
@@ -512,7 +517,28 @@ export function OfficialReportForm({
                     publicApproved: false,
                   }))}
                   selectedPhotoMediaIds={publicPhotoMediaIds}
-                  onPhotoSelectionChange={setPublicPhotoMediaIds}
+                  onPhotoSelectionChange={(ids) => {
+                    const request = ++photoSelectionRequest.current;
+                    setPublicationAcknowledged(false);
+                    setPublicPhotoMediaIds(ids);
+                    void (async () => {
+                      try {
+                        const selection: Record<string, FieldPhotoReview> = {};
+                        for (const id of ids) {
+                          const item = media.find((photo) => photo.id === id);
+                          if (!item) throw new Error('Photo unavailable');
+                          selection[id] = reviewedPhotos[id] ?? await readFieldPhotoReview(item);
+                        }
+                        if (request === photoSelectionRequest.current) setReviewedPhotos(selection);
+                      } catch {
+                        if (request === photoSelectionRequest.current) {
+                          setPublicPhotoMediaIds([]);
+                          setReviewedPhotos({});
+                          setError('The selected photo changed. Open its preview and select it again.');
+                        }
+                      }
+                    })();
+                  }}
                   reporterNameAllowed={false}
                   approveReporterName={false}
                   onApproveReporterNameChange={() => undefined}

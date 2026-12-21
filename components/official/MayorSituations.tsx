@@ -41,7 +41,7 @@ import { mayorStatusFilterLabel } from '../../lib/mayorStatusLabels';
 import { getMapReportPresentation, type MapReportMarker } from '../../lib/reports';
 import { supabase } from '../../lib/supabase';
 import { useEvacuationCenters } from '../../hooks/useEvacuationCenters';
-import { useReports } from '../../hooks/useReports';
+import { useMayorMapReports } from '../../hooks/useMayorMapReports';
 import { useRealtimeChannelName } from '../../hooks/useRealtimeChannelName';
 import { officialNavMetrics } from '../../styles/components/officialBottomNav.styles';
 import { mayorSituationsStyles as styles } from '../../styles/screens/mayorSituations.styles';
@@ -80,12 +80,7 @@ function statusColor(
 function matchesMarkerSearch(marker: MapReportMarker, search: string): boolean {
   const needle = search.trim().toLocaleLowerCase();
   if (!needle) return true;
-  const reporterName = [
-    marker.reporter.firstName,
-    marker.reporter.middleName,
-    marker.reporter.lastName,
-  ].filter(Boolean).join(' ');
-  return `${marker.title} ${marker.description} ${marker.addressText ?? ''} ${reporterName}`
+  return `${marker.title} ${marker.description} ${marker.status}`
     .toLocaleLowerCase()
     .includes(needle);
 }
@@ -433,10 +428,7 @@ function MayorSituationsList() {
     barangayId?: string | string[];
     status?: string | string[];
   }>();
-  const { reports: mapReports, error: mapError } = useReports({
-    realtime: true,
-    includePending: false,
-  });
+  const { reports: mapReports, error: mapError, reload: reloadMap } = useMayorMapReports();
   const [barangays, setBarangays] = useState<BarangayOption[]>([]);
   const [barangayId, setBarangayId] = useState<MayorBarangayFilter>('all');
   const [status, setStatus] = useState<MayorStatusFilter>('all');
@@ -566,7 +558,7 @@ function MayorSituationsList() {
 
   async function handleRefresh() {
     setRefreshing(true);
-    await Promise.all([loadBarangays(), loadPage(0, false)]);
+    await Promise.all([loadBarangays(), loadPage(0, false), reloadMap()]);
     setRefreshing(false);
   }
 
@@ -657,7 +649,7 @@ function MayorSituationsList() {
                     style={styles.searchInput}
                     value={search}
                     onChangeText={setSearch}
-                    placeholder="Search reports, places, or residents"
+                    placeholder="Search situations or barangays"
                     placeholderTextColor={colors.textMuted}
                     autoCapitalize="none"
                     autoCorrect={false}
@@ -862,9 +854,8 @@ function MayorSituationRow({
           incidentTypeOther={marker?.incidentTypeOther}
         />
         <Text style={styles.reportDescription} numberOfLines={1}>{report.description.trim() || 'No description provided.'}</Text>
-        <Text style={styles.reportMeta} numberOfLines={1}>{report.barangayName} - {report.reporterName}</Text>
+        <Text style={styles.reportMeta} numberOfLines={1}>{report.barangayName}</Text>
         <Text style={styles.reportMeta}>{report.createdAt ? formatPublishedAt(report.createdAt) : 'Date unavailable'}</Text>
-        {report.addressText ? <Text style={styles.reportMeta} numberOfLines={1}>{report.addressText}</Text> : null}
       </View>
       <Ionicons name="chevron-forward" size={25} color={colors.text} />
     </TouchableOpacity>

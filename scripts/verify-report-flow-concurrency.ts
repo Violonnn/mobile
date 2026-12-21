@@ -140,14 +140,24 @@ try {
       values ('${pinUserId}', '${registeredPhone}', 'Fixture', 'PIN', '1990', 1,
         (select name from public.barangays where id = '${barangayId}'), 'original-hash');
   end; $pin_fixture$;`);
-  const reset = expectPinResult(`public.reset_pin_and_clear_attempts('${pinUserId}', '${registeredPhone}', 'reset-hash')`, 'true');
+  async function prepareRecovery() {
+    const sessionId = randomUUID();
+    await runLocalSql(`insert into auth.sessions(id, user_id, created_at, updated_at)
+      values ('${sessionId}', '${pinUserId}', now(), now());
+      select public.issue_pin_recovery_grant('${pinUserId}', '${registeredPhone}', '${sessionId}');`);
+    return `public.complete_pin_recovery('${pinUserId}', '${registeredPhone}', '${sessionId}', 'reset-hash')`;
+  }
   const registeredPinAttempt = (matches: boolean, revision: number) =>
     `public.apply_pin_login_attempt('${registeredPhone}', ${matches}, '${pinUserId}', ${revision})`;
-  await racePinOperations(expectPinResult(registeredPinAttempt(true, 0), "'applied'"), [reset]);
-  await racePinOperations(reset, [expectPinResult(registeredPinAttempt(true, 1), "'stale'")]);
+  const firstReset = await prepareRecovery();
+  await racePinOperations(expectPinResult(registeredPinAttempt(true, 0), "'applied'"), [expectPinResult(firstReset, 'true')]);
+  const secondReset = await prepareRecovery();
+  await racePinOperations(expectPinResult(secondReset, 'true'), [
+    expectPinResult(registeredPinAttempt(true, 1), "'stale'"), expectPinResult(secondReset, 'false'),
+  ]);
   const revision = await readRows(`select pin_revision from public.profiles where id = '${pinUserId}';`);
   assert.equal(revision[0]?.pin_revision, 2, 'both resets must commit a new revision');
-  console.log('PASS: login and PIN reset serialize in both orders, and a stale match is denied.');
+  console.log('PASS: login and PIN reset serialize in both orders, and stale comparisons and concurrent recovery reuse are denied.');
 
   await runLocalSql(`insert into public.login_attempts (phone, failed_count) values ('${registeredPhone}', 4);`);
   await racePinOperations(expectPinResult(registeredPinAttempt(false, 2), "'applied'"), [

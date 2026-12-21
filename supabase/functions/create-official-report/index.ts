@@ -61,6 +61,7 @@ type CreateOfficialReportPayload = {
   publishPublicPost?: boolean;
   publicationAcknowledged?: boolean;
   publicPhotoMediaIds?: string[];
+  reviewedPhotos?: Record<string, { display: string; thumbnail: string }>;
   markIncidentSensitive?: boolean;
   sensitivityReason?: string;
 };
@@ -203,6 +204,10 @@ Deno.serve(async (req) => {
   if (userError || !userData.user) {
     return jsonResponse({ error: "Sign in to log an incident." }, 401);
   }
+  const access = await userClient.rpc('has_active_profile');
+  if (access.error || access.data !== true) {
+    return jsonResponse({ error: 'Incident intake is unavailable for this session.' }, 403);
+  }
 
   const reporterId = userData.user.id;
 
@@ -233,6 +238,7 @@ Deno.serve(async (req) => {
       "publishPublicPost",
       "publicationAcknowledged",
       "publicPhotoMediaIds",
+      "reviewedPhotos",
       "markIncidentSensitive",
       "sensitivityReason",
     ],
@@ -464,6 +470,11 @@ Deno.serve(async (req) => {
     for (const selection of selectedPhotos) {
       if (!selection) continue;
       const { mediaId, item } = selection;
+      const reviewed = rawPayload.reviewedPhotos?.[mediaId];
+      if (typeof reviewed?.display !== 'string' || typeof reviewed.thumbnail !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(reviewed.display) || !/^[0-9a-f]{64}$/.test(reviewed.thumbnail)) {
+        return jsonResponse({ error: 'Open and review every selected photo before publishing.' }, 400);
+      }
       const processed = await processPublicPhotoDerivatives(adminClient, {
         reporterId,
         reportId,
@@ -471,11 +482,12 @@ Deno.serve(async (req) => {
         sourceStoragePath: trimText(item.storagePath),
         displaySourcePath: trimText(item.displayStoragePath),
         thumbnailSourcePath: trimText(item.thumbnailStoragePath),
+        reviewedSources: reviewed,
       });
       if (!processed.processed) {
         return jsonResponse({ error: processed.error ?? "Could not prepare this photo for publication." }, 400);
       }
-      photoProofs.push({ mediaId, ...processed.processed });
+      photoProofs.push({ mediaId, ...processed.processed, reviewedSources: reviewed });
     }
 
     const { data: result, error: publicationError } = await adminClient.rpc(
