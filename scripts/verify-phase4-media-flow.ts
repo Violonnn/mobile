@@ -76,6 +76,8 @@ let readerToken = '';
 let officer = createClient(apiUrl, anonKey, clientOptions);
 let reader = createClient(apiUrl, anonKey, clientOptions);
 let owner = createClient(apiUrl, anonKey, clientOptions);
+const fixturePhone = '+639170000099';
+let recoveryFixtureStarted = false;
 
 async function authenticatedFixtureClient(userId: string, phone?: string) {
   const fixturePassword = `${randomUUID()}${randomUUID()}`;
@@ -128,7 +130,6 @@ try {
 
   databaseFixturesCreated = true;
   // Keep creation sequential so cleanup cannot race a still-running Auth write.
-  const fixturePhone = '+639170000099';
   const ownerSession = await authenticatedFixtureClient(ownerId, fixturePhone);
   const readerSession = await authenticatedFixtureClient(readerId);
   const officerSession = await authenticatedFixtureClient(officerId);
@@ -425,31 +426,71 @@ try {
     'A revoked session cannot get a fresh signed photo URL');
   await localSql(`insert into public.profiles(id, phone, first_name, last_name, birth_year, birth_month, barangay, pin_hash)
     values ('${ownerId}', '${fixturePhone}', 'Synthetic', 'Owner', '1990', 1, 'Fixture', 'previous-hash');`);
+  recoveryFixtureStarted = true;
   const sessionId = JSON.parse(Buffer.from(ownerSession.token.split('.')[1], 'base64url').toString('utf8')).session_id;
-  async function resetFixturePin() {
+  async function resetFixturePin(bearer = ownerSession.token) {
     const response = await fetch(`${apiUrl}/functions/v1/reset-pin`, {
       method: 'POST', signal: AbortSignal.timeout(45_000),
-      headers: { Authorization: `Bearer ${ownerSession.token}`, apikey: anonKey, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${bearer}`, apikey: anonKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({ phone: fixturePhone, pin: '654321' }),
     });
     await response.text();
     return response.status;
   }
   assert.equal(await resetFixturePin(), 400, 'An ordinary session cannot reset a PIN');
-  // Establish proof through the trusted fixture boundary. No SMS is sent.
-  const issued = await admin.rpc('issue_pin_recovery_grant', { p_user_id: ownerId, p_phone: fixturePhone, p_session_id: sessionId });
-  assert.equal(issued.error, null);
-  assert.equal(issued.data, true);
-  assert.equal(await resetFixturePin(), 200, 'An eligible session can complete recovery once');
-  assert.ok([400, 401, 403].includes(await resetFixturePin()), 'A consumed grant or revoked token cannot reset again');
+  let recoveryToken = ownerSession.token;
+  const testOtp = process.env.CI_RECOVERY_TEST_OTP;
+  if (testOtp) {
+    async function recoveryOtp(resetCode?: string) {
+      const response = await fetch(`${apiUrl}/functions/v1/request-registration-otp`, {
+        method: 'POST', signal: AbortSignal.timeout(45_000),
+        headers: { Authorization: `Bearer ${anonKey}`, apikey: anonKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: fixturePhone, purpose: 'password_reset', resetCode }),
+      });
+      const body = await response.json() as { recoveryToken?: unknown; error?: unknown };
+      return { status: response.status, body };
+    }
+    const sent = await recoveryOtp();
+    assert.equal(sent.status, 200, 'The recovery endpoint must issue a local test challenge');
+    assert.ok(!sent.body.recoveryToken);
+    const invalid = await recoveryOtp('000000');
+    assert.equal(invalid.status, 400, 'Invalid OTP cannot create a recovery grant');
+    assert.ok(!invalid.body.recoveryToken && !JSON.stringify(invalid.body).includes(fixturePhone),
+      'Denied verification returns no bearer or phone identifier');
+    const verified = await recoveryOtp(testOtp);
+    assert.equal(verified.status, 200, 'A valid test OTP must create a recovery grant');
+    assert.ok(typeof verified.body.recoveryToken === 'string' && verified.body.recoveryToken !== ownerSession.token);
+    recoveryToken = verified.body.recoveryToken;
+    assert.equal(await resetFixturePin(), 400, 'The separately issued grant cannot authorize the ordinary bearer');
+  } else {
+    // Preserve the standalone fixture path for a local stack without the CI test OTP.
+    const issued = await admin.rpc('issue_pin_recovery_grant', { p_user_id: ownerId, p_phone: fixturePhone, p_session_id: sessionId });
+    assert.equal(issued.error, null);
+    assert.equal(issued.data, true);
+  }
+  assert.equal(await resetFixturePin(recoveryToken), 200, 'An eligible session can complete recovery once');
+  assert.ok([400, 401, 403].includes(await resetFixturePin(recoveryToken)), 'A consumed grant or revoked token cannot reset again');
+  assert.notEqual((await owner.rpc('has_active_profile')).data, true, 'The prior session must lose protected access');
   const recovered = await readRows(`select pin_revision, pin_hash <> 'previous-hash' as changed
     from public.profiles where id = '${ownerId}';`);
   assert.deepEqual(recovered, [{ pin_revision: 1, changed: true }], 'Recovery changes the PIN and revision once');
+  if (testOtp) {
+    const fresh = createClient(apiUrl, anonKey, clientOptions);
+    const login = await fresh.functions.invoke('verify-login', { body: { phone: fixturePhone, pin: '654321' } });
+    assert.ok(!login.error && typeof login.data?.token_hash === 'string', 'The new PIN must issue a login proof');
+    const exchange = await fresh.auth.verifyOtp({ token_hash: login.data.token_hash, type: 'magiclink' });
+    assert.ok(!exchange.error && exchange.data.session, 'The new PIN login proof must create a fresh Auth session');
+    assert.equal((await fresh.rpc('has_active_profile')).data, true, 'The fresh session must regain protected access');
+    console.log('PASS: invalid and valid Auth test OTP, session-bound recovery grant, prior-session denial, and fresh PIN login.');
+  }
   console.log('PASS: local photo processing, publication, evidence removal denial, session revocation, and one-use PIN reset.');
 } finally {
   await admin.storage.from('report-media').remove(fixturePaths);
   if (databaseFixturesCreated) {
     await localSql(`do $cleanup$ begin
+      ${recoveryFixtureStarted ? `delete from public.pin_recovery_attempts where phone = '${fixturePhone}';
+      delete from public.registration_otp_sends where phone = '${fixturePhone}';
+      delete from public.login_attempts where phone = '${fixturePhone}';` : ''}
       perform set_config('disasterlink.report_transition','1',true);
       perform set_config('disasterlink.suppress_flow_notifications','1',true);
       delete from public.notifications where user_id in ('${ownerId}','${readerId}','${officerId}') or related_entity_id in ('${reportId}','${officialReportId}','${linkedReportId}');

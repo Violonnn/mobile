@@ -122,6 +122,9 @@ jobs:
     name: Local media integration
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    env:
+      CI_RECOVERY_TEST_OTP: "218760"
+      SUPABASE_AUTH_SMS_TWILIO_AUTH_TOKEN: ci-placeholder
 
     steps:
       - name: Check out repository
@@ -137,6 +140,23 @@ jobs:
 
       - name: Install from lockfile
         run: npm ci
+
+      - name: Configure disposable Auth test OTP
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path('supabase/config.toml')
+          config = path.read_text()
+          provider = '[auth.sms.twilio]\nenabled = false\naccount_sid = ""\nmessage_service_sid = ""'
+          assert config.count(provider) == 1
+          config = config.replace(provider, '[auth.sms.twilio]\nenabled = true\naccount_sid = "ci-placeholder"\nmessage_service_sid = "ci-placeholder"')
+          otp = os.environ['CI_RECOVERY_TEST_OTP']
+          assert len(otp) == 6 and otp.isascii() and otp.isdecimal()
+          path.write_text(config + f'\n[auth.sms.test_otp]\n639170000099 = "{otp}"\n')
+          PY
 
       - name: Start disposable local Supabase services
         run: npx --no-install supabase start --exclude realtime,studio,mailpit,logflare,vector,postgres-meta,supavisor
@@ -165,11 +185,11 @@ jobs:
       - name: Wait for media-flow functions
         shell: bash
         run: |
-          for function_name in process-public-report-photo create-official-report; do
+          for function_name in process-public-report-photo create-official-report request-registration-otp reset-pin verify-login; do
             case "$function_name" in
               process-public-report-photo) ready_statuses="200 204" ;;
               # This endpoint deliberately returns 405 for the readiness probe's OPTIONS request.
-              create-official-report) ready_statuses="405" ;;
+              create-official-report|request-registration-otp|reset-pin|verify-login) ready_statuses="405" ;;
             esac
             ready=false
             ready_streak=0
