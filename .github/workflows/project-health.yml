@@ -150,6 +150,9 @@ jobs:
 
           path = Path('supabase/config.toml')
           config = path.read_text()
+          phone_signup = '[auth.sms]\nenable_signup = false'
+          assert config.count(phone_signup) == 1
+          config = config.replace(phone_signup, '[auth.sms]\nenable_signup = true')
           provider = '[auth.sms.twilio]\nenabled = false\naccount_sid = ""\nmessage_service_sid = ""'
           assert config.count(provider) == 1
           config = config.replace(provider, '[auth.sms.twilio]\nenabled = true\naccount_sid = "ci-placeholder"\nmessage_service_sid = "ci-placeholder"')
