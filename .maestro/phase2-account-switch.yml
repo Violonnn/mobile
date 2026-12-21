@@ -15,7 +15,7 @@ name: Phase 2 resident report isolation through logout and restart
 - extendedWaitUntil:
     visible: Alpha private evidence
     timeout: 30000
-- pressKey: Back
+- back
 - tapOn: Profile
 - extendedWaitUntil:
     visible: Fixture Alpha Resident
