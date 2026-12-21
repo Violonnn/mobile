@@ -15,7 +15,8 @@ name: Phase 2 resident report isolation through logout and restart
 - extendedWaitUntil:
     visible: Alpha private evidence
     timeout: 30000
-- openLink: disasterlink://profile
+- pressKey: Back
+- tapOn: Profile
 - extendedWaitUntil:
     visible: Fixture Alpha Resident
     timeout: 15000
@@ -24,14 +25,14 @@ name: Phase 2 resident report isolation through logout and restart
     file: helpers/phase2-resident-login.yml
     env:
       PHONE: ${PHONE_B}
-- openLink: disasterlink://profile
+- tapOn: Open profile
 - extendedWaitUntil:
     visible: Fixture Beta Resident
     timeout: 15000
 - assertNotVisible: Fixture Alpha Resident
 - openLink: disasterlink://map?reportId=${REPORT_ID}
 - extendedWaitUntil:
-    visible: This report is unavailable in your account.
+    visible: This report is no longer available.
     timeout: 30000
 - assertNotVisible: Alpha private evidence
 - stopApp
@@ -41,10 +42,10 @@ name: Phase 2 resident report isolation through logout and restart
     timeout: 30000
 - openLink: disasterlink://map?reportId=${REPORT_ID}
 - extendedWaitUntil:
-    visible: This report is unavailable in your account.
+    visible: This report is no longer available.
     timeout: 30000
 - assertNotVisible: Alpha private evidence
-- openLink: disasterlink://profile
+- tapOn: Profile
 - extendedWaitUntil:
     visible: Fixture Beta Resident
     timeout: 15000

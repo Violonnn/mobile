@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
@@ -87,11 +87,13 @@ try {
   supabaseCommand([...localSqlJsonArguments, '--file', file]);
 } finally {
   rmSync(join(directory, 'fixtures.sql'), { force: true });
-  rmSync(directory, { recursive: true, force: true });
+  rmdirSync(directory);
 }
 
 // Only the disposable public key goes into the client, never the service key.
-process.stdout.write(`::add-mask::${anonKey}\n`);
+for (const value of [anonKey, pin, ...residents.map(({ digits }) => digits)]) {
+  process.stdout.write(`::add-mask::${value}\n`);
+}
 appendFileSync(environmentFile, [
   `EXPO_PUBLIC_SUPABASE_URL=${apiUrl}`,
   `EXPO_PUBLIC_SUPABASE_ANON_KEY=${anonKey}`,

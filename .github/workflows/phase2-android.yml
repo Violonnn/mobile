@@ -104,8 +104,18 @@ jobs:
             adb install android/app/build/outputs/apk/release/app-release.apk
             maestro --device "$ANDROID_SERIAL" test --format JUNIT --output "$RUNNER_TEMP/phase2-android.xml" -e PHONE_A="$PHASE2_PHONE_A" -e PHONE_B="$PHASE2_PHONE_B" -e PIN="$PHASE2_TEST_PIN" -e REPORT_ID="$PHASE2_REPORT_ID" .maestro/phase2-account-switch.yml
 
-      - name: Publish Android flow result
+      - name: Remove synthetic sign-in values from the test report
+        id: sanitize-result
         if: ${{ !cancelled() }}
+        run: |
+          report="$RUNNER_TEMP/phase2-android.xml"
+          if [[ -s "$report" ]]; then
+            sed -i -e "s/$PHASE2_PHONE_A/[fixture phone]/g" \
+              -e "s/$PHASE2_PHONE_B/[fixture phone]/g" -e "s/$PHASE2_TEST_PIN/[fixture PIN]/g" "$report"
+          fi
+
+      - name: Publish Android flow result
+        if: ${{ !cancelled() && steps.sanitize-result.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: phase2-android-result
