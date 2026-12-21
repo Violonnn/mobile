@@ -77,10 +77,11 @@ let officer = createClient(apiUrl, anonKey, clientOptions);
 let reader = createClient(apiUrl, anonKey, clientOptions);
 let owner = createClient(apiUrl, anonKey, clientOptions);
 
-async function authenticatedFixtureClient(userId: string) {
+async function authenticatedFixtureClient(userId: string, phone?: string) {
   const fixturePassword = `${randomUUID()}${randomUUID()}`;
   const created = await admin.auth.admin.createUser({ id: userId, email: `${userId}@example.test`,
-    password: fixturePassword, email_confirm: true, user_metadata: { first_name: 'Synthetic', last_name: 'Fixture' } });
+    password: fixturePassword, email_confirm: true, ...(phone ? { phone, phone_confirm: true } : {}),
+    user_metadata: { first_name: 'Synthetic', last_name: 'Fixture' } });
   assert.equal(created.error, null, 'Only a synthetic local user receives test credentials');
   const client = createClient(apiUrl, anonKey, clientOptions);
   const signedIn = await client.auth.signInWithPassword({ email: `${userId}@example.test`, password: fixturePassword });
@@ -127,7 +128,8 @@ try {
 
   databaseFixturesCreated = true;
   // Keep creation sequential so cleanup cannot race a still-running Auth write.
-  const ownerSession = await authenticatedFixtureClient(ownerId);
+  const fixturePhone = '+639170000099';
+  const ownerSession = await authenticatedFixtureClient(ownerId, fixturePhone);
   const readerSession = await authenticatedFixtureClient(readerId);
   const officerSession = await authenticatedFixtureClient(officerId);
   owner = ownerSession.client;
@@ -183,6 +185,10 @@ try {
   }
   const privateOriginal = await reader.storage.from('report-media').createSignedUrl(originalPath, 60);
   assert.ok(privateOriginal.error || !privateOriginal.data?.signedUrl, 'Another resident cannot sign originals');
+  // Supabase protects its storage tables from SQL DELETE. Exercise the actual
+  // Storage API and verify that a denied or filtered removal preserves the file.
+  const removed = await owner.storage.from('report-media').remove([originalPath]);
+  assert.ok(removed.error || removed.data.length === 0, 'Owner cannot remove submitted evidence');
   const originalAgain = await admin.storage.from('report-media').download(originalPath);
   assert.ok(originalAgain.data);
   assert.deepEqual(new Uint8Array(await originalAgain.data.arrayBuffer()), tagged, 'Original evidence bytes and metadata must remain unchanged');
@@ -417,7 +423,29 @@ try {
   const revokedSessionSigning = await reader.storage.from('report-media').createSignedUrl(officialSafeDisplayPath, 60);
   assert.ok(revokedSessionSigning.error || !revokedSessionSigning.data?.signedUrl,
     'A revoked session cannot get a fresh signed photo URL');
-  console.log('PASS: real local photo processing, field intake with photos, atomic publication/rollback/replay, private source RLS, public safe signing, and revocation.');
+  await localSql(`insert into public.profiles(id, phone, first_name, last_name, birth_year, birth_month, barangay, pin_hash)
+    values ('${ownerId}', '${fixturePhone}', 'Synthetic', 'Owner', '1990', 1, 'Fixture', 'previous-hash');`);
+  const sessionId = JSON.parse(Buffer.from(ownerSession.token.split('.')[1], 'base64url').toString('utf8')).session_id;
+  async function resetFixturePin() {
+    const response = await fetch(`${apiUrl}/functions/v1/reset-pin`, {
+      method: 'POST', signal: AbortSignal.timeout(45_000),
+      headers: { Authorization: `Bearer ${ownerSession.token}`, apikey: anonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: fixturePhone, pin: '654321' }),
+    });
+    await response.text();
+    return response.status;
+  }
+  assert.equal(await resetFixturePin(), 400, 'An ordinary session cannot reset a PIN');
+  // Establish proof through the trusted fixture boundary. No SMS is sent.
+  const issued = await admin.rpc('issue_pin_recovery_grant', { p_user_id: ownerId, p_phone: fixturePhone, p_session_id: sessionId });
+  assert.equal(issued.error, null);
+  assert.equal(issued.data, true);
+  assert.equal(await resetFixturePin(), 200, 'An eligible session can complete recovery once');
+  assert.ok([400, 401, 403].includes(await resetFixturePin()), 'A consumed grant or revoked token cannot reset again');
+  const recovered = await readRows(`select pin_revision, pin_hash <> 'previous-hash' as changed
+    from public.profiles where id = '${ownerId}';`);
+  assert.deepEqual(recovered, [{ pin_revision: 1, changed: true }], 'Recovery changes the PIN and revision once');
+  console.log('PASS: local photo processing, publication, evidence removal denial, session revocation, and one-use PIN reset.');
 } finally {
   await admin.storage.from('report-media').remove(fixturePaths);
   if (databaseFixturesCreated) {

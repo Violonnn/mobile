@@ -298,10 +298,7 @@ select lives_ok($test$do $$ begin
   update storage.objects set name = name || '.changed' where bucket_id = 'report-media'
     and name like '%/f3000000-0000-4000-8000-000000000002/%';
   if found then raise exception 'Submitted objects changed'; end if;
-  delete from storage.objects where bucket_id = 'report-media'
-    and name like '%/f3000000-0000-4000-8000-000000000002/%';
-  if found then raise exception 'Submitted objects deleted'; end if;
-end $$ $test$, 'Owner cannot replace or delete submitted evidence objects');
+end $$ $test$, 'Owner cannot replace submitted evidence objects');
 select lives_ok($$insert into storage.objects(bucket_id, name) values
   ('report-media', 'f1000000-0000-4000-8000-000000000001/retry-draft.jpg')$$,
   'Owner can still stage an unsubmitted object');
