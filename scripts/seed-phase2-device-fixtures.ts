@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import { localSqlJsonArguments } from './local-sql-json.ts';
 
@@ -14,7 +16,12 @@ function supabaseCommand(args: string[]): string {
     return execFileSync(process.execPath, ['node_modules/supabase/dist/supabase.js', ...args], {
       encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
     });
-  } catch {
+  } catch (error) {
+    if (args[0] === 'db' && error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string') {
+      // Supabase may include the query or connection parameters on other lines.
+      const sqlState = /\bSQLSTATE ([A-Z0-9]{5})\b/.exec(error.stderr)?.[1];
+      if (sqlState) throw new Error(`Disposable fixture SQL failed with SQLSTATE ${sqlState}`);
+    }
     throw new Error('Disposable Supabase fixture setup failed');
   }
 }
@@ -44,7 +51,17 @@ for (const resident of residents) {
 
 const barangayId = randomUUID();
 const reportId = randomUUID();
-supabaseCommand([...localSqlJsonArguments, `do $fixture$ begin
+const mediaId = randomUUID();
+const mediaDirectory = `${residents[0].id}/${reportId}/${mediaId}`;
+const photo = readFileSync(new URL('../tests/fixtures/public-photo.jpg', import.meta.url));
+for (const file of ['original.jpg', 'display.jpg', 'thumbnail.jpg']) {
+  const { error } = await admin.storage.from('report-media').upload(`${mediaDirectory}/${file}`, photo, {
+    contentType: 'image/jpeg',
+  });
+  assert.ok(!error, 'Synthetic photo upload failed');
+}
+
+const fixtureSql = `do $fixture$ begin
   insert into public.barangays(id, name) values ('${barangayId}', 'CI Device Barangay');
   ${residents.map(({ id, digits, name }) => `
     insert into public.app_profiles(id, role, first_name, last_name, barangay_id, status)
@@ -57,8 +74,21 @@ supabaseCommand([...localSqlJsonArguments, `do $fixture$ begin
   insert into public.reports(id, reporter_id, title, description, barangay_id, location, incident_type)
     values ('${reportId}', '${residents[0].id}', 'Alpha private evidence', 'Synthetic device fixture', '${barangayId}',
       extensions.st_setsrid(extensions.st_makepoint(123.8,10.25),4326)::extensions.geography, 'flood');
+  insert into public.report_media(id, report_id, type, storage_path, display_storage_path, thumbnail_storage_path, position)
+    values ('${mediaId}', '${reportId}', 'photo', '${mediaDirectory}/original.jpg',
+      '${mediaDirectory}/display.jpg', '${mediaDirectory}/thumbnail.jpg', 0);
   update public.report_publication_preferences set allow_exact_location = true where report_id = '${reportId}';
-end; $fixture$;`]);
+end; $fixture$;`;
+
+const directory = mkdtempSync(join(tmpdir(), 'phase2-fixtures-'));
+try {
+  const file = join(directory, 'fixtures.sql');
+  writeFileSync(file, fixtureSql, { mode: 0o600 });
+  supabaseCommand([...localSqlJsonArguments, '--file', file]);
+} finally {
+  rmSync(join(directory, 'fixtures.sql'), { force: true });
+  rmSync(directory, { recursive: true, force: true });
+}
 
 // Only the disposable public key goes into the client, never the service key.
 process.stdout.write(`::add-mask::${anonKey}\n`);
