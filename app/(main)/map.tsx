@@ -166,6 +166,8 @@ export default function MapScreen() {
   const ownLocationPreferencesError = currentOwnerLocationChoices?.failed
     ? 'Could not verify your location sharing choices. Some report pins are hidden. Tap to retry.'
     : null;
+  const mapErrorMessage = requestedOwnError ?? ownLocationPreferencesError ??
+    ((incidentsError || error) ? 'Some map data could not refresh. Tap to retry.' : null);
   useEffect(() => {
     let cancelled = false;
     const allowedIds = new Set<string>();
@@ -739,10 +741,13 @@ export default function MapScreen() {
               setHighlightedResourceId(resource.id);
             }}
           />
-          {(incidentsError || error || requestedOwnError || ownLocationPreferencesError) ? <TouchableOpacity
+          {mapErrorMessage ? <TouchableOpacity
             style={[styles.errorBanner, { top: insets.top + 70 }]}
-            onPress={() => { void reloadIncidents(); void reload(); setRequestRetry((value) => value + 1); setPublicationPreferenceRefresh((value) => value + 1); }} accessibilityRole="button">
-            <Text accessibilityRole="alert" style={styles.errorText}>{requestedOwnError ?? ownLocationPreferencesError ?? 'Some map data could not refresh. Tap to retry.'}</Text>
+            onPress={() => { void reloadIncidents(); void reload(); setRequestRetry((value) => value + 1); setPublicationPreferenceRefresh((value) => value + 1); }}
+            accessibilityRole="button"
+            accessibilityLabel={mapErrorMessage}
+            testID="resident-map-error">
+            <Text accessibilityRole="alert" style={styles.errorText}>{mapErrorMessage}</Text>
           </TouchableOpacity> : null}
         </View>
 

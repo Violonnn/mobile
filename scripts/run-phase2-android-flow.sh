@@ -32,4 +32,20 @@ fi
 
 # Print exception types for diagnosis without uploading raw logs or screenshots.
 grep -rhoE --include='maestro.log' '[[:alnum:]_]+(Exception|Error):' "$debug" | sort -u || true
+if timeout 15 adb shell uiautomator dump /data/local/tmp/phase2-screen.xml >/dev/null 2>&1; then
+  # Report only these fixed synthetic labels and screen states.
+  adb shell cat /data/local/tmp/phase2-screen.xml | python3 -c '
+import sys
+from xml.etree import ElementTree
+
+nodes = ElementTree.parse(sys.stdin).getroot().iter("node")
+labels = {node.get(key) for node in nodes for key in ("text", "content-desc", "resource-id")}
+for label in ("Settings", "Open profile", "Fixture Beta Resident", "Search reports or places", "resident-map-error",
+              "This report is no longer available.", "Sign in to view your report.",
+              "Could not open your report. Tap to retry.", "Alpha private evidence"):
+    if label in labels:
+        print(f"Visible at failure: {label}")
+' || true
+  adb shell rm /data/local/tmp/phase2-screen.xml || true
+fi
 exit 1

@@ -32,7 +32,9 @@ name: Phase 2 resident report isolation through logout and restart
 - assertNotVisible: Fixture Alpha Resident
 - openLink: disasterlink://map?reportId=${REPORT_ID}
 - extendedWaitUntil:
-    visible: This report is no longer available.
+    visible:
+      id: resident-map-error
+      text: 'This report is no longer available\.'
     timeout: 30000
 - assertNotVisible: Alpha private evidence
 - stopApp
@@ -42,7 +44,9 @@ name: Phase 2 resident report isolation through logout and restart
     timeout: 30000
 - openLink: disasterlink://map?reportId=${REPORT_ID}
 - extendedWaitUntil:
-    visible: This report is no longer available.
+    visible:
+      id: resident-map-error
+      text: 'This report is no longer available\.'
     timeout: 30000
 - assertNotVisible: Alpha private evidence
 - tapOn: Profile
