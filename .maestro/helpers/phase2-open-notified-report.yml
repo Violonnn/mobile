@@ -1,0 +1,4 @@
+appId: com.yourcompany.disasterlink
+---
+- tapOn: Notifications
+- tapOn: 'Synthetic report update\. Open the report map\.'

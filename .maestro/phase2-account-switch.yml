@@ -11,7 +11,7 @@ name: Phase 2 resident report isolation through logout and restart
     file: helpers/phase2-resident-login.yml
     env:
       PHONE: ${PHONE_A}
-- openLink: 'disasterlink://map?reportId=${REPORT_ID}&openRequest=owner-first'
+- runFlow: helpers/phase2-open-notified-report.yml
 - extendedWaitUntil:
     visible: Alpha private evidence
     timeout: 30000
@@ -30,7 +30,8 @@ name: Phase 2 resident report isolation through logout and restart
     visible: Fixture Beta Resident
     timeout: 15000
 - assertNotVisible: Fixture Alpha Resident
-- openLink: 'disasterlink://map?reportId=${REPORT_ID}&openRequest=other-resident'
+- tapOn: Home
+- runFlow: helpers/phase2-open-notified-report.yml
 - extendedWaitUntil:
     visible:
       id: resident-map-error
@@ -42,7 +43,7 @@ name: Phase 2 resident report isolation through logout and restart
 - extendedWaitUntil:
     visible: Open profile
     timeout: 30000
-- openLink: 'disasterlink://map?reportId=${REPORT_ID}&openRequest=after-restart'
+- runFlow: helpers/phase2-open-notified-report.yml
 - extendedWaitUntil:
     visible:
       id: resident-map-error
@@ -58,7 +59,7 @@ name: Phase 2 resident report isolation through logout and restart
     file: helpers/phase2-resident-login.yml
     env:
       PHONE: ${PHONE_A}
-- openLink: 'disasterlink://map?reportId=${REPORT_ID}&openRequest=owner-return'
+- runFlow: helpers/phase2-open-notified-report.yml
 - extendedWaitUntil:
     visible: Alpha private evidence
     timeout: 30000

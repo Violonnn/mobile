@@ -78,6 +78,11 @@ const fixtureSql = `do $fixture$ begin
     values ('${mediaId}', '${reportId}', 'photo', '${mediaDirectory}/original.jpg',
       '${mediaDirectory}/display.jpg', '${mediaDirectory}/thumbnail.jpg', 0);
   update public.report_publication_preferences set allow_exact_location = true where report_id = '${reportId}';
+  -- Both inboxes carry the same pointer. The second simulates a stale reference
+  -- with no private report fields copied into the notification.
+  insert into public.notifications(user_id, type, title, body, related_entity_type, related_entity_id, is_read)
+    values ${residents.map(({ id }) => `('${id}', 'report_verified', 'Synthetic report update',
+      'Open the report map.', 'report', '${reportId}', true)`).join(',\n')};
 end; $fixture$;`;
 
 const directory = mkdtempSync(join(tmpdir(), 'phase2-fixtures-'));
@@ -97,7 +102,6 @@ for (const value of [anonKey, pin, ...residents.map(({ digits }) => digits)]) {
 appendFileSync(environmentFile, [
   `EXPO_PUBLIC_SUPABASE_URL=${apiUrl}`,
   `EXPO_PUBLIC_SUPABASE_ANON_KEY=${anonKey}`,
-  `PHASE2_REPORT_ID=${reportId}`,
   `PHASE2_PHONE_A=${residents[0].digits}`,
   `PHASE2_PHONE_B=${residents[1].digits}`,
   `PHASE2_TEST_PIN=${pin}`,

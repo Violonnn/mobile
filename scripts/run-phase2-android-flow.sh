@@ -10,7 +10,7 @@ run_flow() {
     maestro --device "$ANDROID_SERIAL" test --debug-output="$debug" \
       --format JUNIT --output "$report" \
       -e PHONE_A="$PHASE2_PHONE_A" -e PHONE_B="$PHASE2_PHONE_B" \
-      -e PIN="$PHASE2_TEST_PIN" -e REPORT_ID="$PHASE2_REPORT_ID" \
+      -e PIN="$PHASE2_TEST_PIN" \
       .maestro/phase2-account-switch.yml
 }
 
@@ -42,6 +42,7 @@ nodes = ElementTree.parse(sys.stdin).getroot().iter("node")
 labels = {node.get(key) for node in nodes for key in ("text", "content-desc", "resource-id")}
 for label in ("Settings", "Open profile", "Fixture Beta Resident", "Search reports or places",
               "resident-map", "resident-map-with-report-request", "resident-map-error",
+              "Notifications", "Synthetic report update. Open the report map.",
               "This report is no longer available.", "Sign in to view your report.",
               "Could not open your report. Tap to retry.", "Alpha private evidence"):
     if label in labels:
