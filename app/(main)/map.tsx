@@ -693,7 +693,7 @@ export default function MapScreen() {
       <View style={styles.screen}>
         <StatusBar style={mapTheme === 'dark' ? 'light' : 'dark'} />
 
-        <View style={styles.mapSection}>
+        <View style={styles.mapSection} testID={requestedReportId ? 'resident-map-with-report-request' : 'resident-map'}>
           <InteractiveMap
             markers={mapMarkers}
             publicIncidents={publicLayerVisible ? visibleIncidents : []}

@@ -40,7 +40,8 @@ from xml.etree import ElementTree
 
 nodes = ElementTree.parse(sys.stdin).getroot().iter("node")
 labels = {node.get(key) for node in nodes for key in ("text", "content-desc", "resource-id")}
-for label in ("Settings", "Open profile", "Fixture Beta Resident", "Search reports or places", "resident-map-error",
+for label in ("Settings", "Open profile", "Fixture Beta Resident", "Search reports or places",
+              "resident-map", "resident-map-with-report-request", "resident-map-error",
               "This report is no longer available.", "Sign in to view your report.",
               "Could not open your report. Tap to retry.", "Alpha private evidence"):
     if label in labels:
