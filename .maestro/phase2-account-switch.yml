@@ -13,8 +13,10 @@ name: Phase 2 resident report isolation through logout and restart
       PHONE: ${PHONE_A}
 - runFlow: helpers/phase2-open-notified-report.yml
 - extendedWaitUntil:
-    visible: Alpha private evidence
+    visible: Report details
     timeout: 30000
+- scrollUntilVisible:
+    element: Alpha private evidence
 - back
 - tapOn: Profile
 - extendedWaitUntil:
@@ -61,5 +63,7 @@ name: Phase 2 resident report isolation through logout and restart
       PHONE: ${PHONE_A}
 - runFlow: helpers/phase2-open-notified-report.yml
 - extendedWaitUntil:
-    visible: Alpha private evidence
+    visible: Report details
     timeout: 30000
+- scrollUntilVisible:
+    element: Alpha private evidence

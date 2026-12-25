@@ -43,6 +43,7 @@ labels = {node.get(key) for node in nodes for key in ("text", "content-desc", "r
 for label in ("Settings", "Open profile", "Fixture Beta Resident", "Search reports or places",
               "resident-map", "resident-map-with-report-request", "resident-map-error",
               "Notifications", "Synthetic report update. Open the report map.",
+              "Report details", "Resize report details", "Synthetic device fixture",
               "This report is no longer available.", "Sign in to view your report.",
               "Could not open your report. Tap to retry.", "Alpha private evidence"):
     if label in labels:
