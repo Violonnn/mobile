@@ -194,7 +194,32 @@ select ok((select exists(select 1 from public.list_resident_report_timeline(pg_t
 select ok((select exists(select 1 from public.list_resident_report_timeline(pg_temp.public_id(3,1)) where entry_type='transfer_accepted' and responsible_office_label='MITCOM')),'Accepted transfer timeline names MITCOM responsibility');
 select set_config('request.jwt.claim.sub',pg_temp.public_id(1,4)::text,true);
 select is((select lead_office::text from public.incident_cases where id=pg_temp.public_id(4,1)),'municipal','Accepted transfer assigns municipal operational lead');
-select set_config('request.jwt.claim.sub',pg_temp.public_id(1,1)::text,true);
+reset role;
+-- Keep the pending case and earlier denials intact. This escalated source has
+-- a confirmed incident whose approximate pin differs from the report location.
+insert into public.reports(id,reporter_id,title,description,barangay_id,location,incident_type)
+values (pg_temp.public_id(3,9),pg_temp.public_id(1,1),'Private title','Private description',pg_temp.public_id(2,1),
+  extensions.st_setsrid(extensions.st_makepoint(123.80317,10.25123),4326)::extensions.geography,'fire');
+insert into public.incident_cases(id,source_report_id,barangay_id,incident_type,location,
+  verification,state,lead_office,lead_barangay_id,confirmed_at,public_location_mode)
+values (pg_temp.public_id(4,9),pg_temp.public_id(3,9),pg_temp.public_id(2,1),'fire',
+  extensions.st_setsrid(extensions.st_makepoint(123.81456,10.25733),4326)::extensions.geography,
+  'confirmed','active','barangay',pg_temp.public_id(2,1),now(),'approximate_area');
+select set_config('disasterlink.report_transition','1',true);
+update public.reports set incident_case_id=pg_temp.public_id(4,9),review_outcome='verified',status='escalated',
+  verified_by=pg_temp.public_id(1,3),verified_at=now(),escalated_by=pg_temp.public_id(1,3),escalated_at=now()
+where id=pg_temp.public_id(3,9);
+select set_config('disasterlink.report_transition','',true);
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub',pg_temp.public_id(1,5)::text,true);
+select results_eq(
+  $$select id,title,status::text,barangay_id,barangay_name,latitude,longitude
+    from public.list_mayor_situation_map()
+    where id in (pg_temp.public_id(3,4),pg_temp.public_id(3,9))$$,
+  $$values (pg_temp.public_id(3,9),'Fire'::text,'escalated'::text,pg_temp.public_id(2,1),
+    'Public Local'::text,10.26::double precision,123.81::double precision)$$,
+  'Mayor map returns the eligible escalated report once with its rounded incident pin and omits the pending report');
 
 select * from finish();
 rollback;
