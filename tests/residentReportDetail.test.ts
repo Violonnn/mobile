@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import type { MapReportMarker } from '../lib/reports';
+import type { MapReportMarker, ReportMediaAttachment } from '../lib/reports';
 
 const { outputText } = ts.transpileModule(readFileSync(new URL('../hooks/useReportDetail.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -67,7 +67,17 @@ function loadDetailHook() {
 }
 
 function marker(title: string): MapReportMarker {
-  return { id: 'shared-report-id', title, media: [], mediaDetailLoaded: true } as MapReportMarker;
+  return {
+    id: 'shared-report-id', title, description: '', incidentType: null, incidentTypeOther: null,
+    status: 'pending', latitude: 0, longitude: 0, addressText: null, barangay_id: null,
+    created_at: '2026-12-01T00:00:00Z',
+    reporter: { id: 'resident-a', firstName: 'Synthetic', lastName: 'Resident', middleName: null, avatarPath: null },
+    media: [], mediaDetailLoaded: true, upvoteCount: 0, commentCount: 0,
+  };
+}
+
+function photo(id: string): ReportMediaAttachment {
+  return { id, type: 'photo', url: 'https://example.invalid/photo', durationSeconds: null };
 }
 
 test('a response from a prior detail scope cannot replace the current report or populate the old cache', async () => {
@@ -76,7 +86,7 @@ test('a response from a prior detail scope cannot replace the current report or 
   const second = marker('second scope');
   const pending = runtime.render(first, 'resident-a').refresh();
   assert.equal(runtime.render(second, 'resident-b').report?.title, 'second scope');
-  runtime.requests[0]({ report: { ...marker('late private detail'), media: [{ id: 'private-photo' }] as MapReportMarker['media'] }, error: null });
+  runtime.requests[0]({ report: { ...marker('late private detail'), media: [photo('private-photo')] }, error: null });
   await pending;
   assert.equal(runtime.render(second, 'resident-b').report?.title, 'second scope');
   assert.equal(runtime.render(first, 'resident-a').report?.media.length, 0);
@@ -87,7 +97,7 @@ test('closing a detail invalidates its pending refresh before it can seed a late
   const first = marker('current detail');
   const pending = runtime.render(first, 'resident-a').refresh();
   runtime.render(null, 'resident-a');
-  runtime.requests[0]({ report: { ...first, media: [{ id: 'old-photo' }] as MapReportMarker['media'] }, error: null });
+  runtime.requests[0]({ report: { ...first, media: [photo('old-photo')] }, error: null });
   await pending;
   assert.equal(runtime.render(first, 'resident-a').report?.media.length, 0);
 
