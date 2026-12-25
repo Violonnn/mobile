@@ -1,3 +1,4 @@
+import { rememberDirectory } from './offlineIntake';
 import { supabase } from './supabase';
 
 export type BarangayOption = {
@@ -48,7 +49,8 @@ export async function fetchBarangays(options?: { force?: boolean }): Promise<{
   barangays: BarangayOption[];
   error: string | null;
 }> {
-  const cacheIsFresh = Date.now() - cachedBarangaysAt < BARANGAY_CACHE_TTL_MS;
+  const age = Date.now() - cachedBarangaysAt;
+  const cacheIsFresh = age >= 0 && age < BARANGAY_CACHE_TTL_MS;
   if (!options?.force && cachedBarangays && cacheIsFresh) {
     return { barangays: cachedBarangays, error: null };
   }
@@ -82,6 +84,7 @@ async function fetchBarangaysFromServer(): Promise<{
         longitude: centroid.longitude,
       };
     });
+  await rememberDirectory(barangays).catch(() => undefined);
   cachedBarangays = barangays;
   cachedBarangaysAt = Date.now();
   return { barangays, error: null };

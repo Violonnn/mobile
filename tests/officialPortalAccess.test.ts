@@ -273,6 +273,8 @@ test('portal resolution never signs out on a delayed or ordinary authorization l
   const exports = {};
   const session = () => ({ user: { id: owner } });
   const deps: Record<string, unknown> = {
+    '@react-native-community/netinfo': { default: { fetch: async () => ({ isConnected: true }) } },
+    './offlineIntake': { rememberResident: async () => {} },
     './auth': { getActiveSession: async () => session(), logout: async () => { signOuts += 1; } },
     './supabase': { supabase: {
       auth: { getSession: async () => ({ data: { session: session() }, error: null }) },
@@ -300,4 +302,19 @@ test('portal resolution never signs out on a delayed or ordinary authorization l
   reads[2]({ data: true, error: null, status: 200 });
   assert.equal((await retry).status, 'allowed');
   assert.equal(signOuts, 0);
+});
+
+test('offline resident access exposes only the draft action and drops it on account switch', async () => {
+  const layout = loadLayout('resident');
+  layout.auth('INITIAL_SESSION', 'resident-a');
+  await layout.resolveResident(0, { status: 'draft', ownerId: 'resident-a' });
+  assert.notEqual(layout.render().type, 'ResidentDataProvider');
+  const action = layout.render().children[0].children[1];
+  (action.props.onPress as () => void)();
+  assert.equal(layout.renderTree().children[1].props.draftOnly, true);
+  layout.auth('SIGNED_IN', 'resident-b');
+  assert.ok(!layout.renderTree().children[1]);
+  await layout.resolveResident(1, { status: 'denied' });
+  assert.notEqual(layout.render().type, 'ResidentDataProvider');
+  layout.cleanup();
 });

@@ -31,6 +31,7 @@ export async function resolveSignedMediaUrls(params: {
   bucket: string;
   storagePaths: string[];
   variant: string;
+  refresh?: boolean;
 }): Promise<{ urls: Map<string, string>; error: string | null }> {
   const uniquePaths = [...new Set(params.storagePaths.filter(Boolean))];
   const urls = new Map<string, string>();
@@ -49,7 +50,7 @@ export async function resolveSignedMediaUrls(params: {
       storagePath,
       params.variant,
     );
-    const cachedUrl = readCachedUrl(cacheKey, now, refreshBufferMs);
+    const cachedUrl = params.refresh ? null : readCachedUrl(cacheKey, now, refreshBufferMs);
     if (cachedUrl) {
       urls.set(storagePath, cachedUrl);
     } else {

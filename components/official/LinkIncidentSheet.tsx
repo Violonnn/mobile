@@ -1,5 +1,6 @@
+import QueueEvidence from './QueueEvidence';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   fetchIncidentLinkCandidates,
@@ -199,18 +200,8 @@ function LinkIncidentSheetForm(
                 accessibilityLabel={`View report ${candidate.title || 'Untitled report'}`}
               >
                 <View style={reportStyles.mediaFrame}>
-                  {candidate.thumbnailUrl ? (
-                    <Image
-                      source={{ uri: candidate.thumbnailUrl }}
-                      style={reportStyles.media}
-                      resizeMode='cover'
-                    />
-                  ) : (
-                    <View style={reportStyles.mediaPlaceholder}>
-                      <Ionicons name='document-text-outline' size={24} color={colors.textMuted} />
-                      <Text style={[reportStyles.mediaPlaceholderText, operationStyles.minimumText]}>No photo</Text>
-                    </View>
-                  )}
+                  <QueueEvidence id={candidate.reportId} count={candidate.mediaCount}
+                    url={candidate.thumbnailUrl} style={reportStyles.media} />
                 </View>
                 <View style={reportStyles.reportCopy}>
                   <View style={linkIncidentStyles.reportHeading}>
@@ -244,13 +235,8 @@ function LinkIncidentSheetForm(
               disabled={busy}
               onPress={() => setSelectedReportId(null)}
             />
-            {selectedCandidate.thumbnailUrl ? (
-              <Image
-                source={{ uri: selectedCandidate.thumbnailUrl }}
-                style={{ width: '100%', aspectRatio: 16 / 9, borderRadius: 14 }}
-                resizeMode='cover'
-              />
-            ) : null}
+            <QueueEvidence id={selectedCandidate.reportId} count={selectedCandidate.mediaCount}
+              url={selectedCandidate.thumbnailUrl} style={{ width: '100%', aspectRatio: 16 / 9, borderRadius: 14 }} />
             <View style={linkIncidentStyles.selectedReportHeading}>
               <Text style={linkIncidentStyles.selectedReportTitle} numberOfLines={2}>
                 {selectedCandidate.title.trim() || 'Untitled report'}

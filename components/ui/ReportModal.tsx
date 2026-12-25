@@ -1,3 +1,4 @@
+import SavedEvidence from '../report/SavedEvidence';
 import React, { useCallback } from 'react';
 import {
   Alert,
@@ -34,6 +35,7 @@ type Props = {
   ownerId: string;
   visible: boolean;
   accessAllowed?: boolean;
+  draftOnly?: boolean;
   onClose: () => void;
   onSubmitted?: (reportId: string) => void;
 };
@@ -52,8 +54,8 @@ const STEP_NUMBERS: Record<Exclude<ReportStep, 'success'>, number> = {
   review: 4,
 };
 
-export default function ReportModal({ ownerId, visible, accessAllowed = true, onClose, onSubmitted }: Props) {
-  const flow = useReportFlow(visible, ownerId);
+export default function ReportModal({ ownerId, visible, draftOnly = false, accessAllowed = true, onClose, onSubmitted }: Props) {
+  const flow = useReportFlow(visible, ownerId, draftOnly);
   const { height, fontScale } = useWindowDimensions();
   const destinationBarangayName = flow.barangays.find(
     (barangay) => barangay.id === flow.selectedBarangayId,
@@ -187,7 +189,7 @@ export default function ReportModal({ ownerId, visible, accessAllowed = true, on
               {flow.step !== 'success' ? (
                 <View style={styles.emergencyBanner}>
                   <Text style={styles.emergencyBannerText}>
-                    Immediate danger? Move to safety and call the hotlines
+                    {draftOnly ? 'Local draft only. Reconnect before sending.' : 'Immediate danger? Move to safety and call the hotlines'}
                   </Text>
                 </View>
               ) : null}
@@ -212,6 +214,7 @@ export default function ReportModal({ ownerId, visible, accessAllowed = true, on
                   entering={stepContainsMap ? undefined : SlideInRight.duration(330)}
                   exiting={stepContainsMap ? undefined : FadeOutLeft.duration(160)}
                 >
+                  {flow.step === 'attachments' && <SavedEvidence draftOnly={draftOnly} ownerId={ownerId} activeIds={flow.media.map(item => item.id)} />}
                   {flow.step === 'location' && (
                     <LocationStep
                       loading={flow.locationLoading}
@@ -285,6 +288,7 @@ export default function ReportModal({ ownerId, visible, accessAllowed = true, on
 
                   {flow.step === 'review' && (
                     <ReviewStep
+                      draftOnly={draftOnly}
                       address={flow.address}
                       position={flow.position}
                       movedDistanceMeters={flow.movedDistanceMeters}

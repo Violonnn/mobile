@@ -11,6 +11,9 @@ const executeFile = promisify(execFile);
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const cliPath = path.join(projectRoot, 'node_modules', 'supabase', 'dist', 'supabase.js');
 const temporaryDirectory = await mkdtemp(path.join(tmpdir(), 'disasterlink-review-'));
+const firstActor = randomUUID();
+const secondActor = randomUUID();
+const attemptId = randomUUID();
 const officerId = randomUUID();
 const barangayId = randomUUID();
 const reportId = randomUUID();
@@ -96,6 +99,50 @@ try {
     perform set_config('request.jwt.claim.sub', '${officerId}', true);
     perform public.claim_report_review('${reportId}');
   end; $setup$;`);
+
+  await runLocalSql(`do $setup$ begin
+    insert into auth.users(id,aud,role,email,raw_app_meta_data,raw_user_meta_data)
+      select id,'authenticated','authenticated',id::text || '@example.test','{}','{}'
+      from unnest(array['${firstActor}'::uuid,'${secondActor}'::uuid]) as t(id);
+    insert into public.app_profiles(id,role,first_name,last_name,barangay_id,status)
+      values ('${firstActor}','officer','First','Actor','${barangayId}','active'),
+             ('${secondActor}','officer','Second','Actor','${barangayId}','active');
+    update public.app_profiles set barangay_id=null where id='${officerId}';
+  end; $setup$;`);
+  const takeover = (actor: string) => `perform set_config('request.jwt.claim.sub','${actor}',true);
+    perform public.take_over_current_review('${reportId}','${officerId}');`;
+  await raceOperations(takeover(firstActor), [`begin
+    ${takeover(secondActor)}
+    raise exception 'second takeover unexpectedly succeeded';
+    exception when serialization_failure then null;
+  end;`]);
+  const transfers = await readRows(`select count(*)::int as total from public.report_status_history
+    where report_id='${reportId}' and detail->>'reason'='previous_reviewer_ineligible'
+      and detail->>'claimant'='${firstActor}';`);
+  assert.equal(transfers[0]?.total, 1, 'one audited transfer of the expected claim');
+  const advance = (finish: boolean) => `public.advance_official_registration('${attemptId}','${attemptId}',
+    '{"first":"Fixture","last":"Officer","middle":""}',${finish})`;
+  await runLocalSql(`do $bind$ begin
+    update public.app_profiles set barangay_id='${barangayId}' where id='${officerId}';
+    perform set_config('request.jwt.claim.sub','${officerId}',true);
+    perform public.claim_report_review('${reportId}',true);
+    insert into public.invites(id,token_hash,role,invited_email,invited_phone)
+      values ('${attemptId}','${attemptId}','officer','${attemptId}@example.test','+639170000097');
+    insert into public.official_sms_challenges(id,invite_id,phone,otp_hash,verified_at,expires_at)
+      values ('${attemptId}','${attemptId}','+639170000097',repeat('c',64),now(),now()+interval '10 minutes');
+    perform ${advance(false)};
+    insert into auth.users(id,aud,role,email,email_confirmed_at,raw_app_meta_data,raw_user_meta_data)
+      select '${attemptId}','authenticated','authenticated',email,now(),
+        jsonb_build_object('registration_binding',binding),'{}'
+        from public.official_registration_attempts where proof='${attemptId}';
+  end; $bind$;`);
+  const activate = `if (${advance(true)}->>'success') is distinct from 'true' then
+    raise exception 'registration failed'; end if;`;
+  await raceOperations(activate, [activate]);
+  const activation = await readRows(`select count(*)::int as total from public.invites i
+    join public.app_profiles p on i.used_by=p.id where i.id='${attemptId}' and p.status='active';`);
+  assert.equal(activation[0]?.total, 1, 'one active official per consumed invitation');
+  console.log('PASS: competing recoveries and activation replay serialize.');
 
   const firstReview = runLocalSql(`do $first$ begin
     perform set_config('application_name', '${firstApplication}', true);
@@ -212,7 +259,9 @@ try {
       update public.reports set incident_case_id = null where id = '${reportId}';
       delete from public.incident_cases where source_report_id = '${reportId}';
       delete from public.reports where id = '${reportId}';
-      delete from public.app_profiles where id = '${officerId}';
+      delete from public.invites where id = '${attemptId}';
+      delete from public.app_profiles where id in ('${officerId}','${firstActor}','${secondActor}','${attemptId}');
+      delete from auth.users where id in ('${firstActor}','${secondActor}','${attemptId}');
       delete from auth.users where id = '${officerId}';
       delete from public.barangays where id = '${barangayId}';
     end; $cleanup$;`);

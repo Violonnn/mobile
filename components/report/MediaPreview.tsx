@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Modal, Image, Pressable, TouchableOpacity } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useVideoPlayer, VideoView } from 'expo-video';
@@ -6,11 +6,18 @@ import { reportStyles as styles, reportColors } from '../../styles/screens/repor
 import type { CapturedMedia } from '../../lib/reportMedia';
 
 /** Video is a child so useVideoPlayer only runs while a clip is on screen. */
-function VideoPreview({ uri }: { uri: string }) {
+function VideoPreview({ uri, onUnavailable }: { uri: string; onUnavailable?: () => void }) {
   const player = useVideoPlayer(uri, (p) => {
     p.loop = true;
     p.play();
   });
+
+  useEffect(() => {
+    const subscription = player.addListener('statusChange', ({ status }) => {
+      if (status === 'error') onUnavailable?.();
+    });
+    return () => subscription.remove();
+  }, [player, onUnavailable]);
 
   return (
     <VideoView
@@ -26,9 +33,10 @@ function VideoPreview({ uri }: { uri: string }) {
 type Props = {
   media: CapturedMedia | null;
   onClose: () => void;
+  onUnavailable?: () => void;
 };
 
-export default function MediaPreview({ media, onClose }: Props) {
+export default function MediaPreview({ media, onClose, onUnavailable }: Props) {
   if (!media) return null;
 
   return (
@@ -40,9 +48,10 @@ export default function MediaPreview({ media, onClose }: Props) {
               source={{ uri: media.localUri }}
               style={styles.previewImage}
               resizeMode="contain"
+              onError={onUnavailable}
             />
           ) : (
-            <VideoPreview uri={media.localUri} />
+            <VideoPreview uri={media.localUri} onUnavailable={onUnavailable} />
           )}
         </Pressable>
         <TouchableOpacity

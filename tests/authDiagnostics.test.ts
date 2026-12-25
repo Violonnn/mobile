@@ -481,3 +481,49 @@ for (const [scenario, expectedErrorCode] of Object.entries(hookScenarios)) {
     runtime.assertSanitized(body);
   });
 }
+
+test('verified attempt resumes after Auth interruption and lost completion response', async () => {
+  const runtime = fixture({ SUPABASE_URL: 'http://localhost', SUPABASE_SERVICE_ROLE_KEY: token });
+  let created = 0;
+  let activated = 0;
+  let interrupted = true;
+  const client = {
+    rpc(name: string, args: { p_proof: string; p_finish: boolean }) {
+      assert.equal(name, 'advance_official_registration');
+      if (args.p_proof !== 'verified') return { error: { code: 'P0001' } };
+      if (!created) return { data: { binding: 'bound', email: 'fixture@example.test' } };
+      if (interrupted && args.p_finish) throw new Error('interrupted before consumption');
+      if (!activated) {
+        activated++;
+        throw new Error('lost response');
+      }
+      return { data: { success: true, role: 'officer' } };
+    },
+    auth: { admin: { createUser(input: { app_metadata: { registration_binding: string } }) {
+      assert.equal(input.app_metadata.registration_binding, 'bound');
+      created++;
+      return { data: { user: { id: 'fixture' } } };
+    } } },
+  };
+  runtime.load('official-invite-registration/index.ts', {
+    '@supabase/supabase-js': { createClient: () => client },
+    '../_shared/iprogsms.ts': {},
+    '../_shared/http.ts': runtime.load('_shared/http.ts'),
+    '../_shared/official-invite-policy.ts': runtime.load('_shared/official-invite-policy.ts'),
+    '../_shared/validation.ts': runtime.load('_shared/validation.ts'),
+  }, { crypto, TextEncoder });
+  const request = { action: 'register', token, firstName: 'Test', lastName: 'Officer', password: 'Synthetic-only-1234' };
+  assert.equal((await runtime.request(request)).status, 400);
+  assert.equal((await runtime.request({ ...request, proof: 'replaced' })).status, 409);
+  assert.equal(created, 0);
+  const retry = () => runtime.request({ ...request, proof: 'verified' });
+  await assert.rejects(retry(), /interrupted before consumption/);
+  assert.equal(activated, 0);
+  interrupted = false;
+  await assert.rejects(retry(), /lost response/);
+  const response = await retry();
+  assert.equal(response.status, 200);
+  assert.equal(created, 1);
+  assert.equal(activated, 1);
+  runtime.assertSanitized(await response.text());
+});

@@ -1,3 +1,4 @@
+import QueueEvidence from '../../components/official/QueueEvidence';
 // app/official/index.tsx
 // Command (BDRRMO/MDRRMO) / Brief (Mayor): counts, priority cards, quick actions.
 
@@ -8,7 +9,6 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Alert,
-  Image,
   ScrollView,
   RefreshControl,
   useWindowDimensions,
@@ -411,13 +411,13 @@ export default function OfficialCommandScreen() {
                   >
                     <View style={styles.escalationCard}>
                       <View style={styles.escalationMedia}>
-                        {report.firstPhotoUrl ? (
-                          <Image source={{ uri: report.firstPhotoUrl }} style={styles.escalationImage} />
-                        ) : (
-                          <View style={styles.incidentImagePlaceholder}>
-                            <Ionicons name="image-outline" size={28} color={colors.textMuted} />
-                          </View>
-                        )}
+                        <QueueEvidence id={report.id} count={report.mediaCount}
+                          url={report.firstPhotoUrl} style={styles.escalationImage} source={report}
+                          renderCount={count => count != null && count > 1 ? (
+                            <View style={styles.escalationAttachmentBadge}>
+                              <Text style={styles.escalationAttachmentBadgeText}>+{count - 1}</Text>
+                            </View>
+                          ) : null} />
                         <LinearGradient
                           colors={['rgba(255,255,255,0)', 'rgba(255,255,255,0.82)', colors.white]}
                           locations={[0, 0.4, 1]}
@@ -446,13 +446,6 @@ export default function OfficialCommandScreen() {
                               : escalationOverlayLabel(report)}
                           </Text>
                         </View>
-                        {report.mediaCount > 1 ? (
-                          <View style={styles.escalationAttachmentBadge}>
-                            <Text style={styles.escalationAttachmentBadgeText}>
-                              +{report.mediaCount - 1}
-                            </Text>
-                          </View>
-                        ) : null}
                       </View>
 
                       <View style={styles.escalationDetails}>

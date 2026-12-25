@@ -1,3 +1,5 @@
+import { draftDirectory } from '../lib/offlineIntake';
+import { verifyResidentDraftOwner } from '../lib/portalAccess';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createLocationRequestTracker,
@@ -21,7 +23,7 @@ import {
   type CapturedMedia,
 } from '../lib/reportMedia';
 import { enqueueResidentReport } from '../lib/reports';
-import { getQueuedReport } from '../lib/reportQueue';
+import { discardCapture, getQueuedReport, trackCapture } from '../lib/reportQueue';
 import { flushReportQueue, onReportQueueChange } from '../lib/reportQueueFlush';
 import { fetchBarangays, type BarangayOption } from '../lib/barangays';
 import { isOutsideCoverageError } from '../lib/edgeFunctionErrors';
@@ -74,7 +76,13 @@ function buildAddressFromBarangay(
   };
 }
 
-export function useReportFlow(active: boolean, ownerId: string) {
+export function useReportFlow(active: boolean, ownerId: string, draftOnly = false) {
+  const startedOffline = useRef(draftOnly);
+  const offline = useRef(draftOnly);
+  useEffect(() => {
+    offline.current = draftOnly;
+    if (draftOnly) startedOffline.current = true;
+  }, [draftOnly]);
   const [step, setStep] = useState<ReportStep>('attachments');
   const [progress, setProgress] = useState(0);
 
@@ -142,7 +150,10 @@ export function useReportFlow(active: boolean, ownerId: string) {
   const loadBarangays = useCallback(async () => {
     setBarangaysLoading(true);
     setBarangaysError(null);
-    const { barangays: options, error: loadError } = await fetchBarangays();
+    const local = offline.current ? await draftDirectory(ownerId) : null;
+    const { barangays: options, error: loadError } = offline.current
+      ? { barangays: local ?? [], error: local ? null : 'Reconnect to refresh the directory.' }
+      : await fetchBarangays();
     setBarangaysLoading(false);
 
     if (loadError) {
@@ -155,11 +166,11 @@ export function useReportFlow(active: boolean, ownerId: string) {
     setBarangays(options);
     barangaysRef.current = options;
     setBarangaysError(null);
-  }, []);
+  }, [ownerId]);
 
   const applySuggestedBarangay = useCallback(
     (place: ReadableAddress | null) => {
-      if (!place) return;
+      if (!place || offline.current || startedOffline.current) return;
 
       // Never overwrite a barangay the resident already chose by hand.
       if (barangayManuallySelected.current) return;
@@ -414,13 +425,20 @@ export function useReportFlow(active: boolean, ownerId: string) {
     void loadBarangays();
   }, [loadBarangays]);
 
+  const reserveCapture = useCallback(async (item: CapturedMedia) => {
+    if (offline.current && !(await draftDirectory(ownerId))) {
+      throw new Error('Reconnect before saving new evidence.');
+    }
+    await trackCapture(ownerId, item);
+  }, [ownerId]);
+
   const addPhoto = useCallback(async () => {
     setError(null);
     if (media.filter((m) => m.type === 'photo').length >= MAX_PHOTOS) {
       setError(`You can add up to ${MAX_PHOTOS} photos.`);
       return;
     }
-    const { media: captured, error: captureError } = await captureReportPhoto();
+    const { media: captured, error: captureError } = await captureReportPhoto(reserveCapture);
     if (captureError) {
       setError(captureError);
       return;
@@ -431,11 +449,11 @@ export function useReportFlow(active: boolean, ownerId: string) {
       setProgress((p) => Math.max(p, attachmentsProgress(next)));
       return next;
     });
-  }, [media]);
+  }, [media, reserveCapture]);
 
   const addVideo = useCallback(async () => {
     setError(null);
-    const { media: captured, error: captureError } = await captureReportVideo();
+    const { media: captured, error: captureError } = await captureReportVideo(reserveCapture);
     if (captureError) {
       setError(captureError);
       return;
@@ -443,7 +461,7 @@ export function useReportFlow(active: boolean, ownerId: string) {
     if (!captured) return;
     const duration = captured.durationSeconds ?? 0;
     if (totalVideoSeconds(media) + duration > MAX_VIDEO_SECONDS) {
-      deletePersistedReportMedia(captured);
+      void discardCapture(ownerId, captured.id, deletePersistedReportMedia).catch(() => undefined);
       setError(`Videos must stay within ${MAX_VIDEO_SECONDS}s total.`);
       return;
     }
@@ -452,13 +470,13 @@ export function useReportFlow(active: boolean, ownerId: string) {
       setProgress((p) => Math.max(p, attachmentsProgress(next)));
       return next;
     });
-  }, [media]);
+  }, [media, ownerId, reserveCapture]);
 
   const removeMedia = useCallback(
     (id: string) => {
       setError(null);
       const removedMedia = media.find((item) => item.id === id);
-      if (removedMedia) deletePersistedReportMedia(removedMedia);
+      if (removedMedia) void discardCapture(ownerId, id, deletePersistedReportMedia).catch(() => undefined);
 
       setMedia((previousMedia) => {
         const next = previousMedia.filter((item) => item.id !== id);
@@ -466,12 +484,12 @@ export function useReportFlow(active: boolean, ownerId: string) {
         return next;
       });
     },
-    [media],
+    [media, ownerId],
   );
 
   const discardDraftMedia = useCallback(() => {
-    media.forEach(deletePersistedReportMedia);
-  }, [media]);
+    media.forEach(item => void discardCapture(ownerId, item.id, deletePersistedReportMedia).catch(() => undefined));
+  }, [media, ownerId]);
 
   const goToDetails = useCallback(() => {
     setError(null);
@@ -676,10 +694,42 @@ export function useReportFlow(active: boolean, ownerId: string) {
       return;
     }
     if (!validateDetails() || !selectedBarangayId || !incidentType) return;
+    const draftRoute = draftOnly && barangayManuallySelected.current
+      ? barangaysRef.current.find(row => row.id === selectedBarangayId)?.name : undefined;
+    if (draftOnly && !draftRoute) {
+      setError('Select the barangay for this draft.');
+      setStep('details');
+      return;
+    }
     submitLock.current = true;
     setSubmitting(true);
     setError(null);
 
+    if (draftOnly && !(await draftDirectory(ownerId))?.some(row =>
+      row.id === selectedBarangayId && row.name === draftRoute)) {
+      setError('Reconnect to verify access and refresh the directory.');
+      setSubmitting(false);
+      submitLock.current = false;
+      return;
+    }
+    if (!draftOnly && startedOffline.current) {
+      const fresh = await fetchBarangays({ force: true }).catch(() => null);
+      const verified = await verifyResidentDraftOwner(ownerId);
+      const selected = barangaysRef.current.find(row => row.id === selectedBarangayId);
+      if (!verified || !fresh || fresh.error || !selected || !barangayManuallySelected.current ||
+        !fresh.barangays.some(row => row.id === selected.id && row.name === selected.name)) {
+        if (fresh && !fresh.error) {
+          setBarangays(fresh.barangays);
+          barangaysRef.current = fresh.barangays;
+          setSelectedBarangayIdState(null);
+          setStep('details');
+        }
+        setError('Check your connection and select a current barangay before sending.');
+        setSubmitting(false);
+        submitLock.current = false;
+        return;
+      }
+    }
     const { reportId, error: submitError } = await enqueueResidentReport(ownerId, {
       title,
       description,
@@ -695,7 +745,7 @@ export function useReportFlow(active: boolean, ownerId: string) {
       showReporterName,
       showReporterAvatar,
       allowExactLocation,
-    });
+    }, draftRoute);
 
     setSubmitting(false);
 
@@ -705,6 +755,11 @@ export function useReportFlow(active: boolean, ownerId: string) {
       return;
     }
 
+    if (draftRoute) {
+      reset();
+      setError('Draft saved on this device. Reconnect to review and send.');
+      return;
+    }
     setQueuedReportId(reportId);
     setSyncStatus('syncing');
     setSyncError(null);
@@ -713,6 +768,8 @@ export function useReportFlow(active: boolean, ownerId: string) {
     setStep('success');
   }, [
     ownerId,
+    draftOnly,
+    reset,
     title,
     description,
     position,
@@ -736,9 +793,17 @@ export function useReportFlow(active: boolean, ownerId: string) {
     if (step !== 'success' || !queuedReportId) return;
 
     let cancelled = false;
+    let generation = 0;
     const check = async () => {
-      const queued = await getQueuedReport(ownerId, queuedReportId);
-      if (cancelled) return;
+      const request = ++generation;
+      const queued = await getQueuedReport(ownerId, queuedReportId, { strict: true }).catch(() => undefined);
+      if (cancelled || request !== generation) return;
+      if (queued === undefined) {
+        setSyncStatus('failed');
+        setSyncError('Saved reports are unavailable. Retry to check delivery.');
+        setSyncCanRetry(true);
+        return;
+      }
       if (!queued) {
         // Missing local state is not proof that Supabase received the report.
         setSyncStatus('failed');
@@ -772,6 +837,7 @@ export function useReportFlow(active: boolean, ownerId: string) {
       if (queued.deliveryDelayedAt) {
         setSyncStatus('delayed');
         setSyncError(null);
+        setSyncCanRetry(true);
         return;
       }
 
@@ -792,7 +858,7 @@ export function useReportFlow(active: boolean, ownerId: string) {
     setSyncStatus('syncing');
     setSyncError(null);
     setSyncCanRetry(true);
-    void flushReportQueue(ownerId);
+    void flushReportQueue(ownerId, queuedReportId);
   }, [queuedReportId, syncCanRetry, outsideCoverage, ownerId]);
 
   return {

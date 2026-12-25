@@ -188,11 +188,11 @@ jobs:
       - name: Wait for media-flow functions
         shell: bash
         run: |
-          for function_name in process-public-report-photo create-official-report request-registration-otp reset-pin verify-login; do
+          for function_name in process-public-report-photo create-report official-invite-registration create-official-report request-registration-otp reset-pin verify-login; do
             case "$function_name" in
               process-public-report-photo) ready_statuses="200 204" ;;
               # This endpoint deliberately returns 405 for the readiness probe's OPTIONS request.
-              create-official-report|request-registration-otp|reset-pin|verify-login) ready_statuses="405" ;;
+              create-report|official-invite-registration|create-official-report|request-registration-otp|reset-pin|verify-login) ready_statuses="405" ;;
             esac
             ready=false
             ready_streak=0

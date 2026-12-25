@@ -13,6 +13,7 @@ import {
   markMediaUploaded,
   markQueuedReportDeliveryDelayed,
   markQueuedReportSynced,
+  resumeQueueCleanup,
   pruneSyncedReportHistory,
   updateQueuedReport,
   type QueuedReport,
@@ -20,15 +21,16 @@ import {
 
 let isFlushing = false;
 let listenersBound = false;
-let flushAfterWatcherRestart = false;
-let automaticRetryTimer: ReturnType<typeof setTimeout> | null = null;
-let automaticRetryDelayMs = 5_000;
+let watcherGeneration = 0;
+const requestedOwners = new Set<string | undefined>();
+const RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 40_000, 60_000];
+type Retry = { index: number; timer?: ReturnType<typeof setTimeout>; ready: boolean };
+const retries = new Map<string, Retry>();
 const deliveryValidationTimers = new Map<
   string,
   ReturnType<typeof setTimeout>
 >();
 
-const MAXIMUM_AUTOMATIC_RETRY_DELAY_MS = 60_000;
 const DELIVERY_VALIDATION_DELAY_MS = 30_000;
 
 type FlushListener = () => void;
@@ -93,7 +95,7 @@ function scheduleDeliveryValidation(
 
   const timer = setTimeout(() => {
     deliveryValidationTimers.delete(key);
-    void markReportDeliveryDelayed(ownerId, reportId);
+    void markReportDeliveryDelayed(ownerId, reportId).catch(() => emitChange());
   }, remainingValidationMs);
   deliveryValidationTimers.set(key, timer);
 }
@@ -180,7 +182,7 @@ async function syncReport(
   try {
     const authorization = await getAuthorization();
     if (!authorization) return null;
-    const { error, response } = await supabase.functions.invoke(
+    const { data, error, response } = await supabase.functions.invoke(
       'create-report',
       {
         headers: { Authorization: authorization },
@@ -226,6 +228,9 @@ async function syncReport(
       };
     }
 
+    if (data?.reportId !== report.id) {
+      return { synced: false, error: null, retryable: true };
+    }
     return { synced: true, error: null, retryable: false };
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Unknown error';
@@ -237,36 +242,63 @@ async function syncReport(
   }
 }
 
-function scheduleAutomaticRetry(ownerId: string): void {
-  if (automaticRetryTimer) return;
-
-  automaticRetryTimer = setTimeout(() => {
-    automaticRetryTimer = null;
-    void flushReportQueue(ownerId);
-  }, automaticRetryDelayMs);
-
-  // Repeated connection failures back off to avoid aggressive network use.
-  automaticRetryDelayMs = Math.min(
-    automaticRetryDelayMs * 2,
-    MAXIMUM_AUTOMATIC_RETRY_DELAY_MS,
-  );
+function clearRetry(key: string): void {
+  const retry = retries.get(key);
+  if (retry?.timer) clearTimeout(retry.timer);
+  retries.delete(key);
 }
 
-function resetAutomaticRetry(): void {
-  if (automaticRetryTimer) clearTimeout(automaticRetryTimer);
-  automaticRetryTimer = null;
-  automaticRetryDelayMs = 5_000;
+function scheduleAutomaticRetry(ownerId: string, id: string): void {
+  const key = ownerId + '/' + id;
+  const retry = retries.get(key) ?? { index: 0, ready: true };
+  if (!retry.ready) return;
+  retry.ready = false;
+  retries.set(key, retry);
+  if (retry.index >= RETRY_DELAYS_MS.length) return;
+  retry.timer = setTimeout(() => {
+    retry.ready = true;
+    retry.timer = undefined;
+    void flushReportQueue(ownerId);
+  }, RETRY_DELAYS_MS[retry.index++]);
 }
 
 /**
  * Attempt to flush every pending report. Safe to call repeatedly and
  * concurrently — a single in-flight flush is enforced.
  */
-export async function flushReportQueue(expectedOwnerId?: string): Promise<void> {
+export async function flushReportQueue(expectedOwnerId?: string, manualId?: string): Promise<void> {
+  if (expectedOwnerId && manualId) clearRetry(expectedOwnerId + '/' + manualId);
+  requestedOwners.add(expectedOwnerId);
   if (isFlushing) return;
   isFlushing = true;
-  let hasRetryableFailure = false;
+  const drain: FlushState = { attempted: new Set() };
+  try {
+    while (requestedOwners.size) {
+      // A stale caller must not overwrite another account's wake-up.
+      const requests = new Set(requestedOwners);
+      requestedOwners.clear();
+      try {
+        await flushPass(requests, drain);
+      } catch {
+        // Storage or connectivity failed. Leave the durable snapshot for retry.
+        if (drain.ownerId) scheduleAutomaticRetry(drain.ownerId, drain.operation ?? '');
+        emitChange();
+      }
+    }
+  } finally {
+    isFlushing = false;
+  }
+}
+
+type FlushState = {
+  attempted: Set<string>;
+  ownerId?: string;
+  operation?: string;
+};
+
+async function flushPass(requests: Set<string | undefined>, drain: FlushState): Promise<void> {
   let ownerId: string | undefined;
+  const generation = watcherGeneration;
   let accountChanged = false;
   const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
     if (event === 'SIGNED_OUT' || (ownerId && session?.user.id !== ownerId)) {
@@ -275,26 +307,33 @@ export async function flushReportQueue(expectedOwnerId?: string): Promise<void> 
   });
 
   try {
-    if (automaticRetryTimer) {
-      clearTimeout(automaticRetryTimer);
-      automaticRetryTimer = null;
-    }
-
     ownerId = (await getActiveSession())?.user.id;
-    if (!ownerId || accountChanged || (expectedOwnerId && ownerId !== expectedOwnerId)) return;
+    if (!ownerId || generation !== watcherGeneration || accountChanged || (!requests.has(undefined) && !requests.has(ownerId))) return;
+    drain.ownerId = ownerId;
+    drain.operation = undefined;
     const queueOwnerId = ownerId;
     const getAuthorization = async () => {
-      if (accountChanged) return null;
+      if (accountChanged || generation !== watcherGeneration) return null;
       const session = await getActiveSession();
-      return !accountChanged && session?.user.id === queueOwnerId
+      return generation === watcherGeneration && !accountChanged && session?.user.id === queueOwnerId
         ? `Bearer ${session.access_token}`
         : null;
     };
-    const pending = (await getPendingReports(queueOwnerId)).filter((report) => !report.terminalErrorCode);
-    if (pending.length === 0) {
-      resetAutomaticRetry();
-      return;
+    // Receipt cleanup is best effort. A failed scan keeps the durable intent for a later pass.
+    await resumeQueueCleanup(queueOwnerId, deletePersistedReportMedia).catch(() => undefined);
+    const rows = await getPendingReports(queueOwnerId, { strict: true });
+    if (!rows.length) clearRetry(queueOwnerId + '/');
+    const live = new Set(rows.map(row => queueOwnerId + '/' + row.id));
+    for (const key of retries.keys()) {
+      if (key.startsWith(queueOwnerId + '/') && key !== queueOwnerId + '/' && !live.has(key)) clearRetry(key);
     }
+    emitChange();
+    const pending = rows.filter(report => {
+      const key = queueOwnerId + '/' + report.id;
+      const retry = retries.get(key);
+      return !report.terminalErrorCode && (retry ? retry.ready : !drain.attempted.has(key));
+    });
+    if (pending.length === 0) return;
     if (!(await getAuthorization())) return;
 
     pending.forEach((report) => {
@@ -304,6 +343,7 @@ export async function flushReportQueue(expectedOwnerId?: string): Promise<void> 
     });
 
     const net = await NetInfo.fetch();
+    clearRetry(queueOwnerId + '/');
     if (net.isConnected === false || net.isInternetReachable === false) {
       for (const report of pending) {
         clearDeliveryValidation(queueOwnerId, report.id);
@@ -315,6 +355,8 @@ export async function flushReportQueue(expectedOwnerId?: string): Promise<void> 
 
     for (const report of pending) {
       if (!(await getAuthorization())) return;
+      drain.operation = report.id;
+      drain.attempted.add(queueOwnerId + '/' + report.id);
       // Clear a stale failure while a new manual/reconnect retry is active.
       await updateQueuedReport(queueOwnerId, report.id, { lastError: undefined });
       emitChange();
@@ -326,13 +368,15 @@ export async function flushReportQueue(expectedOwnerId?: string): Promise<void> 
         clearDeliveryValidation(queueOwnerId, report.id);
         // A confirmed response belongs to the captured owner even after a switch.
         if (await markQueuedReportSynced(queueOwnerId, report.id, new Date().toISOString())) {
-          report.media.forEach(deletePersistedReportMedia);
+          await resumeQueueCleanup(queueOwnerId, deletePersistedReportMedia).catch(() => undefined);
         }
         emitChange();
-        await pruneSyncedReportHistory(queueOwnerId);
+        clearRetry(queueOwnerId + '/' + report.id);
+        await pruneSyncedReportHistory(queueOwnerId).catch(() => undefined);
       } else {
         if (!(await getAuthorization())) return;
-        if (retryable) hasRetryableFailure = true;
+        if (retryable) scheduleAutomaticRetry(queueOwnerId, report.id);
+        else clearRetry(queueOwnerId + '/' + report.id);
         clearDeliveryValidation(queueOwnerId, report.id);
         await updateQueuedReport(queueOwnerId, report.id, {
           deliveryDelayedAt:
@@ -347,15 +391,14 @@ export async function flushReportQueue(expectedOwnerId?: string): Promise<void> 
     }
   } finally {
     subscription.unsubscribe();
-    isFlushing = false;
-    if (hasRetryableFailure && ownerId && !accountChanged) {
-      scheduleAutomaticRetry(ownerId);
-    } else {
-      resetAutomaticRetry();
-    }
-    if (flushAfterWatcherRestart) {
-      flushAfterWatcherRestart = false;
-      void flushReportQueue();
+    if (accountChanged || generation !== watcherGeneration) {
+      drain.ownerId = undefined;
+      if (ownerId) {
+        for (const key of retries.keys()) if (key.startsWith(ownerId + '/')) clearRetry(key);
+        for (const key of deliveryValidationTimers.keys()) {
+          if (key.startsWith(ownerId + '/')) clearDeliveryValidation(ownerId, key.slice(ownerId.length + 1));
+        }
+      }
     }
   }
 }
@@ -383,16 +426,16 @@ export function startReportQueueWatcher(): () => void {
   );
 
   // A new resident shell can mount while the previous owner's request settles.
-  if (isFlushing) flushAfterWatcherRestart = true;
-  else void flushReportQueue();
+  void flushReportQueue();
 
   return () => {
+    watcherGeneration++;
     netSub();
     appSub.remove();
-    resetAutomaticRetry();
+    retries.forEach((_, key) => clearRetry(key));
     deliveryValidationTimers.forEach((timer) => clearTimeout(timer));
     deliveryValidationTimers.clear();
-    flushAfterWatcherRestart = false;
+    requestedOwners.clear();
     listenersBound = false;
   };
 }

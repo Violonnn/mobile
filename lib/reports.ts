@@ -587,7 +587,8 @@ export async function fetchMapReports(options?: {
     // Only resident-facing maps use the device-local upload queue. Official
     // maps show database-authorized records exclusively.
     const ownerId = session.user.id;
-    const pending = await getPendingReports(ownerId);
+    const pending = await getPendingReports(ownerId, { strict: true }).catch(() => null);
+    if (!pending) return { reports: [], error: 'Saved reports are unavailable. Retry to refresh the map.' };
     const serverIds = new Set(serverReports.map((r) => r.id));
     const { profile: loadedProfile } = await fetchMyProfile();
     if ((await getActiveSession())?.user.id !== ownerId) return { reports: [], error: null };
@@ -820,6 +821,7 @@ export async function fetchMapReportById(
 export async function enqueueResidentReport(
   ownerId: string,
   input: SubmitReportInput,
+  draftRouteName?: string,
 ): Promise<{ reportId: string | null; error: string | null }> {
   const title = input.title.trim();
   const description = input.description.trim();
@@ -870,6 +872,8 @@ export async function enqueueResidentReport(
   try {
     await enqueueReport(ownerId, {
       id: reportId,
+      draftRouteName,
+      draftLocationNote: draftRouteName ? note ?? '' : undefined,
       title,
       description,
       position: input.position,
@@ -883,13 +887,14 @@ export async function enqueueResidentReport(
       showReporterAvatar: input.showReporterAvatar === true,
       allowExactLocation: input.allowExactLocation === true,
       media,
-      status: 'pending',
+      status: draftRouteName ? 'draft' : 'pending',
       createdAt: new Date().toISOString(),
     });
   } catch {
     return { reportId: null, error: 'Could not save your report locally.' };
   }
 
+  if (draftRouteName) return { reportId, error: null };
   // Let the map show a pending pin immediately, then upload in the background.
   notifyReportQueueChange();
   void flushReportQueue(ownerId);

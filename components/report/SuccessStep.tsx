@@ -63,12 +63,12 @@ export default function SuccessStep({
     : failed
       ? 'Report not sent yet'
       : delayed
-        ? 'Still sending report'
+        ? 'Report waiting to send'
         : 'Sending report...';
   const statusMessage = failed
     ? syncError ?? 'We could not send your report. Please try again.'
     : delayed
-      ? 'This is taking longer than expected. You can continue using the app while we try again automatically.'
+      ? 'You can retry now or reopen the report form to retry later.'
       : synced
         ? null
         : 'Please keep this screen open while we send your report.';
@@ -103,7 +103,7 @@ export default function SuccessStep({
         {statusMessage ? (
           <Text style={styles.deliveryStatusMessage}>{statusMessage}</Text>
         ) : null}
-        {failed && canRetry ? (
+        {(failed || delayed) && canRetry ? (
           <TouchableOpacity
             style={[styles.primaryButton, styles.residentPrimaryButton]}
             onPress={onRetry}

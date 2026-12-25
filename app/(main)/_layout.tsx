@@ -18,7 +18,7 @@ import { officialStyles as accessStyles } from '../../styles/screens/official.st
 
 const ACCESS_RECHECK_MS = 60_000;
 const ACCESS_TIMEOUT_MS = 15_000;
-type ResidentAccess = { status: 'checking' | 'unavailable' } | { status: 'allowed'; ownerId: string };
+type ResidentAccess = { status: 'checking' | 'unavailable' } | { status: 'allowed' | 'draft'; ownerId: string };
 
 // Tab order defines left→right layout in the custom bar:
 // home | feed | (report action button) | map | profile
@@ -69,6 +69,8 @@ export default function MainLayout() {
           if (controller.signal.aborted || ownerId !== checkedOwner) return;
           if (result.status === 'unavailable') {
             hide('unavailable');
+          } else if (result.status === 'draft' && result.ownerId === checkedOwner) {
+            setAccess({ status: 'draft', ownerId: checkedOwner });
           } else if (result.status === 'allowed' && result.destination === ('/(main)/home' as Href)) {
             setAccess({ status: 'allowed', ownerId: checkedOwner });
           } else {
@@ -118,10 +120,15 @@ export default function MainLayout() {
     return stop;
   }, [sessionOwnerId]);
 
-  const workspace = access.status === 'unavailable' ? (
+  const workspace = access.status === 'unavailable' || access.status === 'draft' ? (
       <View style={{ flex: 1, justifyContent: 'center', backgroundColor: colors.background }}>
         <View style={accessStyles.stateBox}>
-          <Text style={accessStyles.stateTitle} accessibilityRole="alert">Could not check resident access</Text>
+          <Text style={accessStyles.stateTitle} accessibilityRole="alert">{access.status === 'draft' ? 'Offline reporting' : 'Could not check resident access'}</Text>
+          {access.status === 'draft' && (
+            <TouchableOpacity accessibilityRole="button" style={accessStyles.retryButton} onPress={() => setReportOwner(access.ownerId)}>
+              <Text style={accessStyles.retryButtonText}>Prepare a local report</Text>
+            </TouchableOpacity>
+          )}
           <Text style={accessStyles.stateBody}>Check your connection and try again.</Text>
           <TouchableOpacity accessibilityRole="button" style={accessStyles.retryButton} onPress={() => retry.current()}>
             <Text style={accessStyles.retryButtonText}>Try again</Text>
@@ -164,7 +171,8 @@ export default function MainLayout() {
           key={reportOwner}
           ownerId={reportOwner}
           visible
-          accessAllowed={sessionOwnerId === reportOwner}
+          draftOnly={access.status === 'draft'}
+          accessAllowed={sessionOwnerId === reportOwner || (access.status === 'draft' && access.ownerId === reportOwner)}
           onClose={() => setReportOwner((current) => current === reportOwner ? null : current)}
           onSubmitted={() => router.navigate('/(main)/map')}
         />

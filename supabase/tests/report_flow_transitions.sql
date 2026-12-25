@@ -64,6 +64,40 @@ select throws_ok($$select public.claim_report_review(pg_temp.flow_id(3, 1))$$, '
 select pg_temp.flow_actor(5);
 select throws_ok($$select public.claim_report_review(pg_temp.flow_id(3, 1))$$, '42501', null, 'MDRRMO cannot claim an active BDRRMO queue');
 select lives_ok($$select public.claim_report_review(pg_temp.flow_id(3, 12))$$, 'MDRRMO claims when no active BDRRMO exists');
+-- A08: changing coverage must not authorize ordinary cross-office takeover.
+reset role;
+update public.app_profiles set barangay_id = pg_temp.flow_id(2, 3) where id = pg_temp.flow_id(1, 4);
+set local role authenticated;
+select pg_temp.flow_actor(5);
+select throws_ok($$select public.review_report(pg_temp.flow_id(3, 12), 'verify')$$, '42501', null, 'former office cannot review after reassignment');
+select pg_temp.flow_actor(4);
+select throws_ok($$select public.claim_report_review(pg_temp.flow_id(3, 12), true)$$, '42501', null, 'ordinary takeover cannot cross offices');
+reset role;
+select is((select review_claimed_by from public.reports where id = pg_temp.flow_id(3, 12)),
+  pg_temp.flow_id(1, 5), 'failed transfer preserves the prior claim');
+set local role authenticated;
+select pg_temp.flow_actor(2);
+select throws_ok($$select public.take_over_current_review(pg_temp.flow_id(3,12),pg_temp.flow_id(1,5))$$,
+  '42501', null, 'unrelated office cannot recover');
+select pg_temp.flow_actor(4);
+select lives_ok($$select public.take_over_current_review(pg_temp.flow_id(3,12),pg_temp.flow_id(1,5))$$,
+  'new local reviewer recovers fallback claim');
+select throws_ok($$select public.take_over_current_review(pg_temp.flow_id(3,12),pg_temp.flow_id(1,5))$$,
+  '40001', null, 'replayed stale recovery denied');
+reset role;
+update public.app_profiles set status = 'suspended' where id = pg_temp.flow_id(1, 4);
+set local role authenticated;
+select pg_temp.flow_actor(5);
+select lives_ok($$select public.take_over_current_review(pg_temp.flow_id(3,12),pg_temp.flow_id(1,4))$$,
+  'fallback reviewer recovers suspended local claim');
+reset role;
+select is((select count(*) from public.report_status_history where report_id = pg_temp.flow_id(3,12)
+  and detail->>'reason' = 'previous_reviewer_ineligible' and detail ? 'previous_claimant'
+  and detail ? 'claimant' and detail ? 'previous_barangay' and detail ? 'new_barangay' and detail ? 'recovered_at'),
+  2::bigint, 'one audited recovery per change');
+update public.app_profiles set status = 'active', barangay_id = pg_temp.flow_id(2, 2) where id = pg_temp.flow_id(1, 4);
+set local role authenticated;
+select pg_temp.flow_actor(5);
 select lives_ok($$select public.review_report(pg_temp.flow_id(3, 12), 'verify')$$, 'MDRRMO reviews an unstaffed barangay');
 select is((select status::text from public.reports where id = pg_temp.flow_id(3, 12)), 'verified', 'municipal intake is confirmed without a fictitious transfer');
 

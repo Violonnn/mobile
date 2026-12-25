@@ -41,6 +41,7 @@ export type IncidentLinkCandidate = {
   linkedReportCount: number;
   createdAt: string;
   thumbnailUrl: string | null;
+  mediaCount: number | null;
 };
 
 const OFFICIAL_REPORT_QUEUE_LEGACY_SELECT =
@@ -99,7 +100,7 @@ export type OfficialReportQueueItem = {
   longitude: number | null;
   firstPhotoUrl: string | null;
   /** Total photo + video attachments for dashboard badges. */
-  mediaCount: number;
+  mediaCount: number | null;
   /** Signed attachments for the resident-style official post adapter. */
   media: ReportMediaAttachment[];
   mediaError: string | null;
@@ -244,7 +245,8 @@ async function reportMutation(name: string, reportId: string, fields: Record<str
   return callReportFlowRpc(name, { p_report_id: reportId.trim(), ...fields });
 }
 
-export function claimReportReview(input: { reportId: string; takeOver?: boolean }) {
+export function claimReportReview(input: { reportId: string; takeOver?: boolean; expectedClaimant?: string | null }) {
+  if (input.takeOver) return reportMutation('take_over_current_review', input.reportId, { p_expected_claimant: input.expectedClaimant });
   return reportMutation('claim_report_review', input.reportId, { p_take_over: input.takeOver ?? false });
 }
 export function releaseReportReview(input: { reportId: string; note?: string | null }) {
@@ -408,7 +410,7 @@ export async function fetchIncidentLinkCandidates(reportId: string): Promise<{ c
     reportCounts.set(incidentCaseId, (reportCounts.get(incidentCaseId) ?? 0) + 1);
   }
   const reportIds = rows.map((row) => String(row.id));
-  const thumbnails = await signFirstQueueThumbnails(reportIds);
+  const { thumbnails, counts } = await fetchQueueMedia(reportIds);
   return {
     candidates: rows.map((row) => {
       const candidateReportId = String(row.id);
@@ -428,6 +430,7 @@ export async function fetchIncidentLinkCandidates(reportId: string): Promise<{ c
         verification: String(incident?.verification ?? 'pending'),
         linkedReportCount: reportCounts.get(incidentCaseId) ?? 0,
         createdAt: String(row.created_at ?? ''),
+        mediaCount: counts?.get(candidateReportId) ?? null,
         thumbnailUrl: thumbnail?.thumbnailUrl ?? thumbnail?.url ?? null,
       };
     }),
@@ -656,14 +659,12 @@ export async function fetchOfficialReportQueue(
   const lifecycleResult = await fetchQueueLifecycleFacts(reportRows, kind !== 'Mayor');
   if (lifecycleResult.error) return { reports: [], counts: emptyCounts(), error: lifecycleResult.error };
   const [
-    firstMediaByReportId,
-    mediaCountsByReportId,
+    { thumbnails: firstMediaByReportId, counts: mediaCountsByReportId },
     escalationMetaByReportId,
     activityResult,
   ] =
     await Promise.all([
-      signFirstQueueThumbnails(reportIds),
-      countQueueMedia(reportIds),
+      fetchQueueMedia(reportIds),
       fetchQueueEscalationMeta(reportIds),
       fetchLatestReportActivity(reportIds),
     ]);
@@ -714,15 +715,14 @@ export async function fetchOfficialReportQueue(
       reporter,
       latitude: Number.isFinite(latitude) ? latitude : null,
       longitude: Number.isFinite(longitude) ? longitude : null,
-      firstPhotoUrl:
-        firstMediaByReportId.get(reportId)?.type === 'photo'
-          ? firstMediaByReportId.get(reportId)?.thumbnailUrl ?? null
-          : null,
-      mediaCount: mediaCountsByReportId.get(reportId) ?? 0,
+      firstPhotoUrl: firstMediaByReportId.get(reportId)?.thumbnailUrl ?? null,
+      mediaCount: mediaCountsByReportId?.get(reportId) ?? null,
       media: firstMediaByReportId.has(reportId)
         ? [firstMediaByReportId.get(reportId)!]
         : [],
-      mediaError: null,
+      mediaError: !mediaCountsByReportId ? 'Attachments unavailable.'
+        : mediaCountsByReportId.get(reportId) && !firstMediaByReportId.get(reportId)?.thumbnailUrl
+          ? 'Preview unavailable.' : null,
       upvoteCount: Number(row.upvote_count ?? 0),
       commentCount: Number(row.comment_count ?? 0),
     };
@@ -743,42 +743,34 @@ export async function fetchOfficialReportQueue(
 }
 
 /** Sign only each report's first stored thumbnail/poster for queue cards. */
-async function signFirstQueueThumbnails(
-  reportIds: string[],
-): Promise<Map<string, ReportMediaAttachment>> {
-  if (reportIds.length === 0) return new Map();
-
-  let result = await supabase
-    .from('report_media')
-    .select('id, report_id, type, storage_path, thumbnail_storage_path, display_storage_path, duration_seconds, width, height, position')
-    .in('report_id', reportIds)
-    .order('position', { ascending: true });
-  if (result.error && /thumbnail_storage_path|display_storage_path|width|height/i.test(result.error.message)) {
-    result = await supabase
-      .from('report_media')
-      .select('id, report_id, type, storage_path, duration_seconds, position')
-      .in('report_id', reportIds)
-      .order('position', { ascending: true }) as unknown as typeof result;
+export async function fetchQueueMedia(reportIds: string[], refresh = false): Promise<{
+  thumbnails: Map<string, ReportMediaAttachment>;
+  counts: Map<string, number> | null;
+}> {
+  const counts = new Map(reportIds.map((id) => [id, 0]));
+  if (!reportIds.length) return { thumbnails: new Map(), counts };
+  const result = await readQueueMedia(reportIds).catch(() => null);
+  // A truncated response cannot establish zero attachments for any missing row.
+  if (!result?.data || result.error || result.count !== result.data.length) {
+    return { thumbnails: new Map(), counts: null };
   }
-  const mediaRows = result.data;
-
-  const seenReportIds = new Set<string>();
-  const firstRows = (mediaRows ?? []).filter((row) => {
-    const reportId = String(row.report_id);
-    if (seenReportIds.has(reportId)) return false;
-    seenReportIds.add(reportId);
-    return true;
-  });
-  if (firstRows.length === 0) return new Map();
-
-  const paths = firstRows
-    .map((row) => String(row.thumbnail_storage_path ?? ''))
-    .filter(Boolean);
+  const first = new Map<string, typeof result.data[number]>();
+  for (const row of result.data) {
+    const id = String(row.report_id);
+    if (!counts.has(id)) continue;
+    counts.set(id, counts.get(id)! + 1);
+    if (!first.has(id) || (!first.get(id)?.thumbnail_storage_path && row.thumbnail_storage_path)) {
+      first.set(id, row);
+    }
+  }
+  const firstRows = [...first.values()];
+  const paths = firstRows.map((row) => String(row.thumbnail_storage_path ?? '')).filter(Boolean);
   const signedResult = await resolveSignedMediaUrls({
     bucket: REPORT_MEDIA_BUCKET,
     storagePaths: paths,
+    refresh,
     variant: 'thumbnail',
-  });
+  }).catch(() => ({ urls: new Map<string, string>() }));
 
   const mediaByReportId = new Map<string, ReportMediaAttachment>();
   firstRows.forEach((row) => {
@@ -802,24 +794,23 @@ async function signFirstQueueThumbnails(
       detailUrlResolved: false,
     });
   });
-  return mediaByReportId;
+  return { thumbnails: mediaByReportId, counts };
 }
 
-/** Count photo + video attachments per report for escalation card badges. */
-async function countQueueMedia(reportIds: string[]): Promise<Map<string, number>> {
-  if (reportIds.length === 0) return new Map();
-
-  const { data: mediaRows } = await supabase
+async function readQueueMedia(reportIds: string[]) {
+  let result = await supabase
     .from('report_media')
-    .select('report_id')
-    .in('report_id', reportIds);
-
-  const counts = new Map<string, number>();
-  for (const row of mediaRows ?? []) {
-    const reportId = String(row.report_id);
-    counts.set(reportId, (counts.get(reportId) ?? 0) + 1);
+    .select('id, report_id, type, storage_path, thumbnail_storage_path, display_storage_path, duration_seconds, width, height, position', { count: 'exact' })
+    .in('report_id', reportIds)
+    .order('position', { ascending: true });
+  if (result.error && /thumbnail_storage_path|display_storage_path|width|height/i.test(result.error.message)) {
+    result = await supabase
+      .from('report_media')
+      .select('id, report_id, type, storage_path, duration_seconds, position', { count: 'exact' })
+      .in('report_id', reportIds)
+      .order('position', { ascending: true }) as unknown as typeof result;
   }
-  return counts;
+  return result;
 }
 
 type QueueEscalationMeta = {

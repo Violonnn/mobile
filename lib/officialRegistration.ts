@@ -174,7 +174,7 @@ export async function sendOfficialInviteSmsOtp(
 export async function verifyOfficialInviteSmsOtp(input: {
   token: string;
   code: string;
-}): Promise<{ error: string | null }> {
+}): Promise<{ error: string | null; proof?: string }> {
   const token = input.token.trim();
   const code = input.code.trim();
 
@@ -203,7 +203,7 @@ export async function verifyOfficialInviteSmsOtp(input: {
     return { error: String(data.error) };
   }
 
-  return { error: null };
+  return typeof data?.proof === 'string' ? { error: null, proof: data.proof } : { error: GENERIC_OTP_ERROR };
 }
 
 /**
@@ -212,6 +212,7 @@ export async function verifyOfficialInviteSmsOtp(input: {
  * Caller should send the user to official login — do not auto sign-in here.
  */
 export async function registerOfficialAccount(input: {
+  proof: string;
   token: string;
   lastName: string;
   firstName: string;
@@ -250,6 +251,7 @@ export async function registerOfficialAccount(input: {
     {
       body: {
         action: 'register',
+        proof: input.proof,
         token,
         firstName: normalizeName(input.firstName),
         lastName: normalizeName(input.lastName),

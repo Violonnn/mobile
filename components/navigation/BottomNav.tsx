@@ -30,7 +30,7 @@ import {
 } from '../../lib/reportQueueFlush';
 
 type IoniconName = keyof typeof Ionicons.glyphMap;
-type ReportDeliveryState = 'idle' | 'sending' | 'not-sent';
+type ReportDeliveryState = 'idle' | 'unavailable' | 'sending' | 'not-sent';
 
 type TabConfig = {
   name: string;
@@ -141,7 +141,9 @@ const ReportButton = memo(function ReportButton({
     onPress();
   }, [buttonScale, onPress, waveOpacity, waveScale]);
 
-  const accessibilityLabel = deliveryState === 'sending'
+  const accessibilityLabel = deliveryState === 'unavailable'
+    ? 'Saved reports unavailable. Open reporting to retry.'
+    : deliveryState === 'sending'
     ? 'Report an emergency. A report is sending.'
     : deliveryState === 'not-sent'
       ? 'Report an emergency. A previous report has not been sent.'
@@ -176,7 +178,7 @@ const ReportButton = memo(function ReportButton({
               <ActivityIndicator size="small" color={navColors.reportIcon} />
             ) : (
               <Ionicons
-                name={deliveryState === 'not-sent' ? 'cloud-offline' : 'location'}
+                name={deliveryState === 'not-sent' || deliveryState === 'unavailable' ? 'cloud-offline' : 'location'}
                 size={navMetrics.reportIconSize}
                 color={navColors.reportIcon}
               />
@@ -200,9 +202,16 @@ export default function BottomNav({
   useEffect(() => {
     let active = true;
 
+    let generation = 0;
     const refreshDeliveryState = async () => {
-      const pendingReports = await getPendingReports(ownerId);
-      if (!active) return;
+      const request = ++generation;
+      const rows = await getPendingReports(ownerId, { strict: true }).catch(() => null);
+      if (!active || request !== generation) return;
+      if (!rows) {
+        setReportDeliveryState('unavailable');
+        return;
+      }
+      const pendingReports = rows.filter(row => !row.terminalErrorCode);
 
       const hasUnsentReport = pendingReports.some(
         (report) => Boolean(report.lastError || report.deliveryDelayedAt),

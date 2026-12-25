@@ -12,6 +12,7 @@ const executeFile = promisify(execFile);
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const cliPath = path.join(projectRoot, 'node_modules/supabase/dist/supabase.js');
 const sqlFiles: string[] = [];
+const inviteId = randomUUID();
 const ownerId = randomUUID();
 const readerId = randomUUID();
 const officerId = randomUUID();
@@ -129,6 +130,32 @@ try {
   assert.equal(options.headers.get('access-control-allow-origin'), '*');
 
   databaseFixturesCreated = true;
+  // Seed the SMS provider boundary only. The real Edge OTP, Auth creation,
+  // transaction and response replay must work against the disposable stack.
+  const inviteToken = randomUUID();
+  const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+  await localSql(`do $invite$ begin
+    insert into public.invites(id,token_hash,role,invited_email,invited_phone)
+      values ('${inviteId}','${digest(inviteToken)}','officer','${inviteId}@example.test','+639170000096');
+    insert into public.official_sms_challenges(invite_id,phone,otp_hash,expires_at)
+      values ('${inviteId}','+639170000096','${digest('123456')}',now()+interval '10 minutes');
+  end; $invite$;`);
+  const register = (body: Record<string, unknown>) => fetch(apiUrl + '/functions/v1/official-invite-registration', {
+    method: 'POST', headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(30000), body: JSON.stringify({ ...body, token: inviteToken }),
+  });
+  const verified = await register({ action: 'verify', code: '123456' });
+  assert.equal(verified.status, 200);
+  const { proof } = await verified.json();
+  assert.ok(typeof proof === 'string');
+  const raw = { action: 'register', firstName: 'Synthetic', lastName: 'Official', password: randomUUID() };
+  assert.equal((await register(raw)).status, 400, 'legacy registration lacks proof');
+  const payload = { ...raw, proof };
+  assert.equal((await register(payload)).status, 200);
+  assert.equal((await register(payload)).status, 200, 'same verified attempt can recover a lost reply');
+  const activated = await readRows(`select count(*)::int as total from public.invites i
+    join public.app_profiles p on p.id=i.used_by where i.id='${inviteId}' and p.status='active' and p.role=i.role;`);
+  assert.equal(activated[0]?.total, 1);
   // Keep creation sequential so cleanup cannot race a still-running Auth write.
   const ownerSession = await authenticatedFixtureClient(ownerId, fixturePhone);
   const readerSession = await authenticatedFixtureClient(readerId);
@@ -140,7 +167,8 @@ try {
   officerToken = officerSession.token;
 
   await localSql(`do $setup$ begin
-    insert into public.barangays(id,name) values ('${barangayId}','Local photo review fixture');
+    insert into public.barangays(id,name,centroid) values ('${barangayId}','Local photo review fixture',
+      extensions.st_setsrid(extensions.st_makepoint(123.8,10.25),4326)::extensions.geography);
     insert into public.app_profiles(id,role,first_name,last_name,barangay_id,status)
     values ('${ownerId}','resident','Synthetic','Owner','${barangayId}','active'),
       ('${readerId}','resident','Synthetic','Reader','${barangayId}','active'),
@@ -153,13 +181,25 @@ try {
     const uploaded = await owner.storage.from('report-media').upload(storagePath, bytes, { contentType: 'image/jpeg' });
     assert.equal(uploaded.error, null, 'The fixture owner must be able to stage private evidence');
   }
-  await localSql(`do $submit$ begin
-    insert into public.reports(id,reporter_id,title,description,barangay_id,location,incident_type)
-    values ('${reportId}','${ownerId}','Synthetic photo test','Local-only controlled media fixture','${barangayId}',
-      extensions.st_setsrid(extensions.st_makepoint(123.8,10.25),4326)::extensions.geography,'flood');
-    insert into public.report_media(id,report_id,type,storage_path,display_storage_path,thumbnail_storage_path,position)
-    values ('${mediaId}','${reportId}','photo','${originalPath}','${displayPath}','${thumbnailPath}',0);
-    end; $submit$;`);
+  // Discard the first response as if the connection closed after commit.
+  const replay = (token: string) => fetch(`${apiUrl}/functions/v1/create-report`, {
+    method: 'POST', signal: AbortSignal.timeout(15000),
+    headers: { apikey: anonKey, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ reportId, title: 'Synthetic photo test', description: 'Local-only controlled media fixture',
+      latitude: 10.25, longitude: 123.8, barangayId, incidentType: 'flood',
+      media: [{ id: mediaId, type: 'photo', storagePath: originalPath, displayStoragePath: displayPath,
+        thumbnailStoragePath: thumbnailPath }] }),
+  });
+  const firstDelivery = await replay(ownerSession.token);
+  assert.equal(firstDelivery.status, 200, 'resident creates the report');
+  await firstDelivery.body?.cancel();
+  const replayedReport = await replay(ownerSession.token);
+  assert.equal(replayedReport.status, 200, 'owner recovers lost receipt');
+  assert.equal((await replayedReport.json()).reportId, reportId);
+  assert.equal((await replay(readerToken)).status, 400, 'another owner cannot replay staged evidence');
+  const delivered = await readRows(`select count(*)::int as total from public.reports
+    where id='${reportId}' and reporter_id='${ownerId}';`);
+  assert.equal(delivered[0]?.total, 1);
   const claim = await officer.rpc('claim_report_review', { p_report_id: reportId });
   assert.equal(claim.error, null, 'The local officer must be able to claim the fixture');
   const denied = await processAs(readerToken);
@@ -487,12 +527,18 @@ try {
 } finally {
   await admin.storage.from('report-media').remove(fixturePaths);
   if (databaseFixturesCreated) {
-    await localSql(`do $cleanup$ begin
+    await localSql(`do $cleanup$ declare registered_id uuid; begin
+      select u.id into registered_id from auth.users u join public.official_registration_attempts a
+        on u.raw_app_meta_data->>'registration_binding'=a.binding::text where a.invite_id='${inviteId}';
+      delete from public.invites where id='${inviteId}';
+      delete from public.app_profiles where id=registered_id;
+      delete from auth.users where id=registered_id;
       ${recoveryFixtureStarted ? `delete from public.pin_recovery_attempts where phone = '${fixturePhone}';
       delete from public.registration_otp_sends where phone = '${fixturePhone}';
       delete from public.login_attempts where phone = '${fixturePhone}';` : ''}
       perform set_config('disasterlink.report_transition','1',true);
       perform set_config('disasterlink.suppress_flow_notifications','1',true);
+      delete from public.report_create_attempts where reporter_id='${ownerId}';
       delete from public.notifications where user_id in ('${ownerId}','${readerId}','${officerId}') or related_entity_id in ('${reportId}','${officialReportId}','${linkedReportId}');
       delete from public.report_publication_operations where operation_id in ('${publicationOperationId}','${officialOperationId}','${linkedOperationId}');
       delete from public.incident_events where incident_case_id in (select id from public.incident_cases where source_report_id in ('${reportId}','${officialReportId}'));

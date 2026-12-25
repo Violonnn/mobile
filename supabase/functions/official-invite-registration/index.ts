@@ -49,6 +49,7 @@ type Payload = {
   action?: string;
   token?: string;
   code?: string;
+  proof?: string;
   firstName?: string;
   lastName?: string;
   middleName?: string;
@@ -389,7 +390,7 @@ async function handleVerify(
   }
 
   if (isVerifiedSmsChallengeUsable(challenge)) {
-    return jsonResponse({ success: true, verified: true }, 200);
+    return jsonResponse({ success: true, verified: true, proof: challenge.id }, 200);
   }
 
   // Recheck expiry at the write boundary to avoid accepting a code that
@@ -411,7 +412,7 @@ async function handleVerify(
     return jsonResponse({ error: GENERIC_OTP_ERROR }, 400);
   }
 
-  return jsonResponse({ success: true, verified: true }, 200);
+  return jsonResponse({ success: true, verified: true, proof: challenge.id }, 200);
 }
 
 async function handleRegister(
@@ -422,6 +423,7 @@ async function handleRegister(
     lastName: string;
     middleName: string;
     password: string;
+    proof: string;
   },
 ): Promise<Response> {
   const firstName = normalizeName(payload.firstName);
@@ -439,247 +441,40 @@ async function handleRegister(
     return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 400);
   }
 
-  const invite = await loadInviteByToken(client, payload.token);
-  if (!invite || !isInviteActive(invite)) {
-    return jsonResponse({ error: GENERIC_INVITE_ERROR }, 400);
+  if (!payload.proof) {
+    return jsonResponse({ error: GENERIC_REGISTER_ERROR, code: "verification_required" }, 400);
   }
-
-  if (invite.role !== "mayor" && invite.role !== "officer") {
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 400);
-  }
-
-  const phone = normalizePhilippinePhone(invite.invited_phone);
-  const email = invite.invited_email.trim().toLowerCase();
-
-  // Require a live verified SMS challenge for this invite + phone.
-  const { data: challenge, error: challengeError } = await client
-    .from("official_sms_challenges")
-    .select("id, verified_at, expires_at")
-    .eq("invite_id", invite.id)
-    .eq("phone", phone)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (challengeError) {
-    console.error("official-invite-registration: challenge lookup failed");
-    return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
-  }
-
-  if (!challenge || !isVerifiedSmsChallengeUsable(challenge)) {
-    return jsonResponse(
-      {
-        error: "Verification expired. Send a new code before creating the account.",
-        code: "verification_required",
-      },
-      400,
-    );
-  }
-
-  // Re-check the same identity rules as create_official_invite (server-side).
-  // Results are logged for developers; the recipient never sees which field conflicted.
-  const { data: conflicts, error: conflictError } = await client.rpc(
-    "check_official_invite_identities",
-    {
-      p_email: email,
-      p_phone: phone,
-      p_exclude_invite_id: invite.id,
-    },
-  );
-
-  if (conflictError) {
-    console.error("official-invite-registration: identity check failed");
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 500);
-  }
-
-  const identity = (conflicts ?? {}) as {
-    email_in_auth?: boolean;
-    email_has_active_official?: boolean;
-    email_active_invite?: boolean;
-    phone_active_invite?: boolean;
-    phone_active_official?: boolean;
-    requires_manual_review?: boolean;
+  const attempt = {
+    p_token_hash: await sha256Hex(payload.token),
+    p_proof: payload.proof,
+    p_names: { first: firstName, last: lastName, middle: middleName },
   };
-
-  if (identity.email_in_auth) {
-    console.error("official-invite-registration: identity conflict", {
-      reason: identity.email_has_active_official
-        ? "email_active_official"
-        : "email_in_auth_requires_manual_review",
-      requiresManualReview: identity.requires_manual_review === true,
-    });
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
+  const advance = (finish: boolean) =>
+    client.rpc("advance_official_registration", { ...attempt, p_finish: finish });
+  const pending = await advance(false);
+  if (pending.error || !pending.data) {
+    return jsonResponse({
+      error: GENERIC_REGISTER_ERROR,
+      code: pending.error?.code === "P0001" ? "verification_required" : "registration_failed",
+    }, 409);
   }
+  if (pending.data.success === true) return jsonResponse(pending.data, 200);
+  if (!pending.data.binding || !pending.data.email) return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
 
-  if (identity.email_active_invite) {
-    console.error("official-invite-registration: identity conflict", {
-      reason: "email_active_invite",
-    });
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
-  }
-
-  if (identity.phone_active_invite || identity.phone_active_official) {
-    console.error("official-invite-registration: identity conflict", {
-      reason: identity.phone_active_official
-        ? "phone_active_official"
-        : "phone_active_invite",
-    });
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
-  }
-
-  // The latest challenge must still be the proof checked above immediately
-  // before creating Auth, even if a newer code was requested in the meantime.
-  const { data: latestChallenge, error: latestChallengeError } = await client
-    .from("official_sms_challenges")
-    .select("id, verified_at, expires_at")
-    .eq("invite_id", invite.id)
-    .eq("phone", phone)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (latestChallengeError) {
-    console.error("official-invite-registration: final challenge lookup failed");
-    return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
-  }
-
-  if (
-    !latestChallenge ||
-    latestChallenge.id !== challenge.id ||
-    !isVerifiedSmsChallengeUsable(latestChallenge)
-  ) {
-    return jsonResponse(
-      {
-        error: "Verification expired. Send a new code before creating the account.",
-        code: "verification_required",
-      },
-      400,
-    );
-  }
-
-  // Create Auth user already confirmed so email/password sign-in works.
-  // Confirm Email stays globally enabled for other flows; this is server-side.
-  const { data: created, error: createError } = await client.auth.admin.createUser({
-    email,
+  // Never adopt an identity by email. The database checks server-controlled
+  // metadata even after a lost Auth response or a competing creation.
+  await client.auth.admin.createUser({
+    email: pending.data.email,
     password,
     email_confirm: true,
-    user_metadata: {
-      official_invite: "sms",
-    },
+    app_metadata: { registration_binding: pending.data.binding },
   });
-
-  if (createError || !created.user) {
-    console.error("official-invite-registration: createUser failed");
-    // Generic — do not reveal whether email already exists.
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
+  const completed = await advance(true);
+  if (completed.error || completed.data?.success !== true) {
+    return jsonResponse({ error: GENERIC_REGISTER_ERROR,
+      code: completed.error?.code === "P0001" ? "verification_required" : "registration_failed" }, 409);
   }
-
-  const userId = created.user.id;
-  const { data: confirmedChallenge, error: confirmedChallengeError } = await client
-    .from("official_sms_challenges")
-    .select("id, verified_at, expires_at")
-    .eq("invite_id", invite.id)
-    .eq("phone", phone)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (
-    confirmedChallengeError ||
-    !confirmedChallenge ||
-    confirmedChallenge.id !== latestChallenge.id ||
-    !isVerifiedSmsChallengeUsable(confirmedChallenge)
-  ) {
-    if (confirmedChallengeError) {
-      console.error("official-invite-registration: post-create challenge lookup failed");
-    }
-    await client.auth.admin.deleteUser(userId);
-    if (confirmedChallengeError) {
-      return jsonResponse({ error: GENERIC_SERVER_ERROR }, 500);
-    }
-    return jsonResponse(
-      {
-        error: "Verification expired. Send a new code before creating the account.",
-        code: "verification_required",
-      },
-      400,
-    );
-  }
-
-  const verifiedAt = confirmedChallenge.verified_at;
-
-  const { error: profileError } = await client.from("app_profiles").insert({
-    id: userId,
-    role: invite.role,
-    first_name: firstName,
-    last_name: lastName,
-    middle_name: middleName || null,
-    email,
-    phone_number: phone,
-    barangay_id: invite.barangay_id,
-    status: "active",
-    email_verified_at: null,
-    phone_verified_at: verifiedAt,
-  });
-
-  if (profileError) {
-    console.error("official-invite-registration: profile insert failed");
-    // Compensate: remove the Auth user if profile creation fails.
-    await client.auth.admin.deleteUser(userId);
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 500);
-  }
-
-  // Atomic as far as the row update allows: only one register can mark used.
-  const { data: markedInvite, error: inviteUpdateError } = await client
-    .from("invites")
-    .update({
-      used_at: new Date().toISOString(),
-      used_by: userId,
-      reserved_at: null,
-      reserved_by: null,
-    })
-    .eq("id", invite.id)
-    .is("used_at", null)
-    .is("revoked_at", null)
-    .is("reserved_at", null)
-    .gt("expires_at", new Date().toISOString())
-    .select("id")
-    .maybeSingle();
-
-  if (inviteUpdateError || !markedInvite) {
-    console.error(
-      "official-invite-registration: invite mark-used failed",
-      inviteUpdateError ? "update failed" : "already used/revoked",
-    );
-    await client.from("app_profiles").delete().eq("id", userId);
-    await client.auth.admin.deleteUser(userId);
-    return jsonResponse({ error: GENERIC_REGISTER_ERROR }, 409);
-  }
-
-  // Consume challenges and send counters for this invite.
-  await client.from("official_sms_challenges").delete().eq("invite_id", invite.id);
-  await client.from("official_sms_otp_sends").delete().eq("invite_id", invite.id);
-
-  let barangayName: string | null = null;
-  if (invite.barangay_id) {
-    const { data: barangay } = await client
-      .from("barangays")
-      .select("name")
-      .eq("id", invite.barangay_id)
-      .maybeSingle();
-    barangayName = barangay?.name ?? null;
-  }
-
-  return jsonResponse(
-    {
-      success: true,
-      email,
-      role: invite.role,
-      barangay_id: invite.barangay_id,
-      barangay_name: barangayName,
-    },
-    200,
-  );
+  return jsonResponse(completed.data, 200);
 }
 
 Deno.serve(async (req) => {
@@ -706,6 +501,7 @@ Deno.serve(async (req) => {
     "action",
     "token",
     "code",
+    "proof",
     "firstName",
     "lastName",
     "middleName",
@@ -737,6 +533,7 @@ Deno.serve(async (req) => {
 
   return await handleRegister(client, {
     token,
+    proof: trimText(rawPayload.proof),
     firstName: trimText(rawPayload.firstName),
     lastName: trimText(rawPayload.lastName),
     middleName: trimText(rawPayload.middleName),

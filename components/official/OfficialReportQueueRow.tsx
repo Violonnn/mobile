@@ -1,5 +1,6 @@
+import QueueEvidence from './QueueEvidence';
 import React, { useState } from 'react';
-import { Image, Platform, Pressable, Text, View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, Text, View, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { OfficialReportQueueItem } from '../../lib/officialReports';
 import { formatPublishedAt } from '../../lib/formatTime';
@@ -32,6 +33,7 @@ export default function OfficialReportQueueRow({
   onPress,
   first = false,
 }: Props) {
+  const [updated, setUpdated] = useState<{ report: OfficialReportQueueItem; count: number | null }>();
   const categoryTone = incidentTypeTone(report.incidentType);
   const title = report.title.trim() || 'Untitled report';
   const location = report.addressText || report.barangayName ||
@@ -53,22 +55,8 @@ export default function OfficialReportQueueRow({
       accessibilityLabel={`${actionLabel} report ${title}`}
     >
       <View style={styles.mediaFrame}>
-        {report.firstPhotoUrl ? (
-          <Image
-            source={{ uri: report.firstPhotoUrl }}
-            style={styles.media}
-            resizeMode="cover"
-          />
-        ) : (
-          <View style={styles.mediaPlaceholder}>
-            <Ionicons
-              name="document-text-outline"
-              size={24}
-              color={colors.textMuted}
-            />
-            <Text style={styles.mediaPlaceholderText}>No photo</Text>
-          </View>
-        )}
+        <QueueEvidence id={report.id} count={report.mediaCount} url={report.firstPhotoUrl}
+          onCount={count => setUpdated({ report, count })} style={styles.media} />
       </View>
 
       <View style={styles.reportCopy}>
@@ -100,7 +88,7 @@ export default function OfficialReportQueueRow({
                 size={16}
                 color={colors.navigationActive}
               />
-              <Text style={styles.attachmentCountText}>{report.mediaCount}</Text>
+              <Text style={styles.attachmentCountText}>{(updated?.report === report ? updated.count : report.mediaCount) ?? '?'}</Text>
             </View>
             <View style={styles.attachmentDivider} />
             <View style={styles.categoryMeta}>

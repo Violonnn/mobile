@@ -19,7 +19,7 @@ export type QueuedMedia = CapturedMedia & {
   thumbnailStoragePath?: string | null;
 };
 
-export type QueuedReportStatus = 'pending' | 'synced';
+export type QueuedReportStatus = 'pending' | 'synced' | 'draft';
 
 /** A report persisted locally the moment the user taps Submit. */
 export type QueuedReport = {
@@ -47,6 +47,10 @@ export type QueuedReport = {
   status: QueuedReportStatus;
   createdAt: string;
   syncedAt?: string;
+  cleanupPending?: 'receipt' | 'discard';
+  draftRouteName?: string;
+  /** Empty string identifies a draft saved with an explicit empty note. */
+  draftLocationNote?: string;
   /** Set when delivery is offline, fails, or exceeds the validation window. */
   deliveryDelayedAt?: string;
   lastError?: string;
@@ -64,14 +68,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isPosition(value: unknown): boolean {
   return isRecord(value) &&
-    Number.isFinite(value.latitude) && Number.isFinite(value.longitude) &&
+    typeof value.latitude === 'number' && Math.abs(value.latitude) <= 90 &&
+    typeof value.longitude === 'number' && Math.abs(value.longitude) <= 180 &&
     (value.accuracyMeters === null || Number.isFinite(value.accuracyMeters));
 }
 
 function isQueuedMedia(value: unknown): boolean {
   if (!isRecord(value)) return false;
   const { id, type, localUri, mimeType, extension, durationSeconds, uploadStatus, storagePath } = value;
-  return typeof id === 'string' && id.length > 0 &&
+  return typeof id === 'string' && id.trim().length > 0 &&
     (type === 'photo' || type === 'video') &&
     typeof localUri === 'string' && localUri.length > 0 &&
     typeof mimeType === 'string' && typeof extension === 'string' &&
@@ -91,15 +96,26 @@ function isOwnedReport(value: unknown, ownerId: string): value is OwnedQueuedRep
   if (!isRecord(value)) return false;
   const { id, title, description, position, devicePosition, media, status, createdAt, terminalErrorCode } = value;
   return ownerId.length > 0 && value.ownerId === ownerId &&
-    typeof id === 'string' && id.length > 0 &&
+    typeof id === 'string' && id.trim().length > 0 &&
     typeof title === 'string' && typeof description === 'string' &&
-    (status === 'pending' || status === 'synced') &&
-    typeof createdAt === 'string' &&
+    ((status === 'draft' && value.draftRouteName !== undefined && value.syncedAt === undefined && value.cleanupPending === undefined) ||
+     (status === 'pending' && value.syncedAt === undefined &&
+      (value.cleanupPending === undefined || (value.cleanupPending === 'discard' && terminalErrorCode === 'outside_coverage'))) ||
+     (status === 'synced' && typeof value.syncedAt === 'string' && terminalErrorCode === undefined &&
+      (value.cleanupPending === undefined || value.cleanupPending === 'receipt'))) &&
+    (value.draftRouteName === undefined || (status === 'draft' && terminalErrorCode === undefined &&
+      typeof value.draftRouteName === 'string' && value.draftRouteName.trim().length > 0 &&
+      typeof value.barangayId === 'string' && value.barangayId.length > 0)) &&
+    (value.draftLocationNote === undefined ||
+      (status === 'draft' && typeof value.draftLocationNote === 'string' && value.draftLocationNote.length <= 160)) &&
+    typeof createdAt === 'string' && Number.isFinite(Date.parse(createdAt)) &&
+    [value.syncedAt, value.deliveryDelayedAt].every((date) =>
+      date === undefined || (typeof date === 'string' && Number.isFinite(Date.parse(date)))) &&
     isPosition(position) && (devicePosition === undefined || isPosition(devicePosition)) &&
     Array.isArray(media) && media.every(isQueuedMedia) &&
     (terminalErrorCode === undefined || terminalErrorCode === 'outside_coverage') &&
     [value.incidentType, value.incidentTypeOther, value.addressText, value.barangayId,
-      value.syncedAt, value.deliveryDelayedAt, value.lastError]
+      value.lastError]
       .every((field) => field === undefined || typeof field === 'string') &&
     [value.showReporterName, value.showReporterAvatar, value.allowExactLocation]
       .every((field) => field === undefined || typeof field === 'boolean');
@@ -109,6 +125,23 @@ function requireOwnedQueue(value: unknown, ownerId: string): OwnedQueuedReport[]
   // A partial rewrite could erase evidence needed to recover a damaged row.
   if (!Array.isArray(value) || !value.every((report) => isOwnedReport(report, ownerId))) {
     throw new Error('Could not verify the saved report queue.');
+  }
+  // Duplicate identities or shared files make receipt-based deletion unsafe.
+  const ids = new Set<string>();
+  const files = new Set<string>();
+  for (const report of value) {
+    if (ids.has(report.id)) throw new Error('Ambiguous queued report.');
+    ids.add(report.id);
+    const mediaIds = new Set<string>();
+    for (const item of report.media) {
+      if (mediaIds.has(item.id)) throw new Error('Ambiguous queued media.');
+      mediaIds.add(item.id);
+      for (const uri of [item.localUri, item.displayLocalUri, item.thumbnailLocalUri]) {
+        if (!uri) continue;
+        if (files.has(uri)) throw new Error('Shared queued attachment.');
+        files.add(uri);
+      }
+    }
   }
   return value;
 }
@@ -136,18 +169,19 @@ async function mutateReports(
 
 /** Persist a freshly submitted report at the front of the queue. */
 export async function enqueueReport(ownerId: string, report: QueuedReport): Promise<void> {
-  await mutateReports(ownerId, (reports) => {
-    const withoutDuplicate = reports.filter((item) => item.id !== report.id);
-    return [{ ...report, ownerId }, ...withoutDuplicate];
-  });
+  await mutateReports(ownerId, (reports) => [{ ...report, ownerId }, ...reports]);
+  // A crash here leaves both references. The queue always wins recovery.
+  for (const item of report.media) {
+    await AsyncStorage.removeItem(captureKey(ownerId, item.id)).catch(() => undefined);
+  }
 }
 
 /** All reports still waiting to sync (oldest first for FIFO flushing). */
-export async function getPendingReports(ownerId: string): Promise<QueuedReport[]> {
+export async function getPendingReports(ownerId: string, options?: { strict: boolean }): Promise<QueuedReport[]> {
   await mutationChain;
-  const reports = await readAll(ownerId).catch(() => []);
+  const reports = options?.strict ? await readAll(ownerId) : await readAll(ownerId).catch(() => []);
   return reports
-    .filter((r) => r.status === 'pending')
+    .filter((r) => r.status === 'pending' && !r.draftRouteName)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
@@ -155,9 +189,10 @@ export async function getPendingReports(ownerId: string): Promise<QueuedReport[]
 export async function getQueuedReport(
   ownerId: string,
   id: string,
+  options?: { strict: boolean },
 ): Promise<QueuedReport | null> {
   await mutationChain;
-  const reports = await readAll(ownerId).catch(() => []);
+  const reports = options?.strict ? await readAll(ownerId) : await readAll(ownerId).catch(() => []);
   return reports.find((r) => r.id === id) ?? null;
 }
 
@@ -216,13 +251,14 @@ export async function markQueuedReportSynced(
 
   await mutateReports(ownerId, (reports) =>
     reports.map((report) => {
-      if (report.id !== id || report.status === 'synced') return report;
+      if (report.id !== id || report.status !== 'pending' || report.terminalErrorCode) return report;
 
       didChange = true;
       return {
         ...report,
         status: 'synced',
         syncedAt,
+        cleanupPending: report.media.length ? 'receipt' : undefined,
         deliveryDelayedAt: undefined,
         lastError: undefined,
       };
@@ -265,16 +301,16 @@ export async function markMediaUploaded(
 /** Drop a report from the queue once it is confirmed synced/removed. */
 export async function removeQueuedReport(ownerId: string, id: string): Promise<void> {
   await mutateReports(ownerId, (reports) =>
-    reports.filter((report) => report.id !== id),
+    reports.filter((report) => report.id !== id || report.status !== 'synced' || report.cleanupPending),
   );
 }
 
 /** Keep every pending report and limit completed local history. */
 export async function pruneSyncedReportHistory(ownerId: string, maxSyncedRows = 20): Promise<void> {
   await mutateReports(ownerId, (reports) => {
-    const pending = reports.filter((report) => report.status === 'pending');
+    const pending = reports.filter((report) => report.status !== 'synced' || report.cleanupPending);
     const synced = reports
-      .filter((report) => report.status === 'synced')
+      .filter((report) => report.status === 'synced' && !report.cleanupPending)
       .sort((first, second) =>
         (second.syncedAt ?? second.createdAt).localeCompare(
           first.syncedAt ?? first.createdAt,
@@ -282,5 +318,132 @@ export async function pruneSyncedReportHistory(ownerId: string, maxSyncedRows = 
       )
       .slice(0, maxSyncedRows);
     return [...pending, ...synced];
+  });
+}
+
+// The receipt or explicit discard intent must survive a crash before file removal.
+export async function discardRejected(ownerId: string, id: string): Promise<void> {
+  await mutateReports(ownerId, reports => reports.map(row =>
+    row.id === id && row.terminalErrorCode === 'outside_coverage'
+      ? { ...row, cleanupPending: 'discard' } : row));
+}
+
+export async function resumeQueueCleanup(
+  ownerId: string,
+  remove: (item: QueuedMedia) => boolean | void,
+): Promise<void> {
+  await mutationChain;
+  const pending = (await readAll(ownerId)).filter(row => row.cleanupPending);
+  if (!pending.length) return;
+  const shared = await referencedFiles(ownerId, false);
+  const ready = new Set(pending.filter(row => !row.media.some(shared)).map(row => row.id));
+  if (!ready.size) return;
+  await mutateReports(ownerId, reports => reports.flatMap(row => {
+    if (!row.cleanupPending || !ready.has(row.id) || !row.media.every(item => remove(item) !== false)) return [row];
+    if (row.cleanupPending === 'discard') return [];
+    return [{ ...row, cleanupPending: undefined }];
+  }));
+}
+
+const capturePrefix = 'disasterlink.capture.v1.';
+function captureKey(owner: string, id: string) {
+  return capturePrefix + owner + '.' + id;
+}
+
+export async function trackCapture(owner: string, media: CapturedMedia) {
+  const key = captureKey(owner, media.id);
+  if (!owner || await AsyncStorage.getItem(key) !== null) throw new Error('Cannot reserve attachment.');
+  await AsyncStorage.setItem(key, JSON.stringify({ owner, media: { ...media, uploadStatus: 'pending' } }));
+}
+
+export async function interruptedCaptures(
+  owner: string,
+  resumeDiscard?: (item: QueuedMedia) => boolean,
+): Promise<QueuedMedia[]> {
+  await mutationChain;
+  const queued = new Set((await readAll(owner)).flatMap(row => row.media.map(item => item.id)));
+  const files: QueuedMedia[] = [];
+  const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(captureKey(owner, '')));
+  for (const [key, raw] of await readBatches(keys)) {
+    if (raw === null) continue;
+    const record = JSON.parse(raw);
+    if (record?.owner !== owner || !isQueuedMedia(record.media) || key !== captureKey(owner, record.media.id)) {
+      throw new Error('Cannot verify saved evidence.');
+    }
+    if (queued.has(record.media.id)) continue;
+    if (record.discard === true && resumeDiscard && !(await referencedFiles(owner, true))(record.media)
+      && resumeDiscard(record.media)) {
+      await AsyncStorage.removeItem(key);
+      continue;
+    }
+    files.push(record.media);
+  }
+  return files;
+}
+
+async function readBatches(keys: string[]) {
+  const records: [string, string | null][] = [];
+  for (let index = 0; index < keys.length; index += 32) {
+    const batch = keys.slice(index, index + 32);
+    const result = await AsyncStorage.multiGet(batch);
+    if (result.length !== batch.length) throw new Error('Cannot verify file references.');
+    for (const [key, raw] of result) records.push([key, raw]);
+  }
+  return records;
+}
+
+// Include older queues and captures. Never rewrite a different owner's data.
+async function referencedFiles(owner: string, includeOwn: boolean) {
+  const keys = (await AsyncStorage.getAllKeys()).filter(key =>
+    (key.startsWith('disasterlink.reportQueue.') || key.startsWith(capturePrefix)) &&
+    (includeOwn || key !== OWNER_QUEUE_PREFIX + owner));
+  const records = await readBatches(keys);
+  return (item: QueuedMedia) => records.some(([key, raw]) =>
+    key !== captureKey(owner, item.id) && raw !== null &&
+    (raw.includes(item.id) || raw.includes(item.localUri) ||
+      (item.displayLocalUri && raw.includes(item.displayLocalUri)) ||
+      (item.thumbnailLocalUri && raw.includes(item.thumbnailLocalUri))));
+}
+
+export async function discardCapture(owner: string, id: string, remove: (item: QueuedMedia) => boolean) {
+  const item = (await interruptedCaptures(owner)).find(candidate => candidate.id === id);
+  if (!item || (await referencedFiles(owner, true))(item)) return;
+  const key = captureKey(owner, item.id);
+  await AsyncStorage.setItem(key, JSON.stringify({ owner, media: item, discard: true }));
+  if (remove(item)) await AsyncStorage.removeItem(key);
+}
+
+export async function localDrafts(ownerId: string) {
+  await mutationChain;
+  return (await readAll(ownerId)).filter(report => report.draftRouteName);
+}
+
+export function needsDraftLocationReview(draft: QueuedReport, route: { id: string; name: string }) {
+  return (draft.barangayId !== route.id || draft.draftRouteName !== route.name) &&
+    draft.draftLocationNote === undefined && Boolean(draft.addressText?.trim());
+}
+
+export async function confirmLocalDraft(
+  ownerId: string,
+  id: string,
+  route: { id: string; name: string },
+  reviewedLocationNote?: string,
+) {
+  await mutateReports(ownerId, rows => {
+    const draft = rows.find(row => row.id === id);
+    if (!draft?.draftRouteName || !route.id || !route.name) throw new Error('Draft changed.');
+    if (needsDraftLocationReview(draft, route) && reviewedLocationNote === undefined) {
+      throw new Error('Review the saved location before changing routes.');
+    }
+    const routeChanged = route.id !== draft.barangayId || route.name !== draft.draftRouteName;
+    const note = (reviewedLocationNote ?? draft.draftLocationNote)?.trim();
+    const addressText = routeChanged
+      ? note ? route.name + ' (' + note + ')' : route.name
+      : draft.addressText;
+    if ((addressText?.length ?? 0) > 300) throw new Error('Location is too long.');
+    return rows.map(row => row !== draft ? row : {
+      ...row, status: 'pending', draftRouteName: undefined, draftLocationNote: undefined, barangayId: route.id,
+      addressText,
+    });
   });
 }

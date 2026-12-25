@@ -92,7 +92,7 @@ async function persistCapturedMedia(
     draftDirectory,
     `${mediaId}-${variant}.${extension}`,
   );
-  await sourceFile.copy(destinationFile, { overwrite: true });
+  await sourceFile.copy(destinationFile, { overwrite: false });
 
   if (!destinationFile.exists || destinationFile.size <= 0) {
     throw new Error('The captured file could not be prepared.');
@@ -140,7 +140,7 @@ async function prepareJpegVariant(params: {
 }
 
 /** Only remove files created in DisasterLink's own report-draft directory. */
-export function deletePersistedReportMedia(media: CapturedMedia): void {
+export function deletePersistedReportMedia(media: CapturedMedia): boolean {
   const draftDirectory = getDraftMediaDirectory();
   const localUris = [
     media.localUri,
@@ -148,16 +148,53 @@ export function deletePersistedReportMedia(media: CapturedMedia): void {
     media.thumbnailLocalUri,
   ].filter((uri): uri is string => Boolean(uri));
 
+  if (!matchesCapturePaths(media)) return false;
   for (const localUri of localUris) {
-    if (!localUri.startsWith(draftDirectory.uri)) continue;
+    if (!localUri.startsWith(draftDirectory.uri)) return false;
     try {
       const mediaFile = new File(localUri);
       if (mediaFile.exists) mediaFile.delete();
     } catch {
-      // Cleanup must never block a successful report or media removal.
+      return false;
     }
   }
+  return true;
 }
+
+function matchesCapturePaths(media: CapturedMedia): boolean {
+  if (!/^[a-zA-Z0-9-]+$/.test(media.id) || !/^[a-z0-9]+$/.test(media.extension)) return false;
+  const expected = captureFiles(media.id, media.extension);
+  return media.localUri === expected.localUri &&
+    (!media.displayLocalUri || media.displayLocalUri === expected.displayLocalUri) &&
+    (!media.thumbnailLocalUri || media.thumbnailLocalUri === expected.thumbnailLocalUri);
+}
+
+export function persistedReportPreview(media: CapturedMedia): CapturedMedia | null {
+  try {
+    if (!matchesCapturePaths(media)) return null;
+    const candidates = media.type === 'photo'
+      ? [media.localUri, media.displayLocalUri, media.thumbnailLocalUri] : [media.localUri];
+    for (const uri of candidates) {
+      if (!uri) continue;
+      const file = new File(uri);
+      if (file.exists && file.size > 0) return { ...media, localUri: uri };
+    }
+  } catch {
+    // Missing or unreadable evidence stays available for later recovery.
+  }
+  return null;
+}
+
+function captureFiles(id: string, extension: string) {
+  const directory = getDraftMediaDirectory();
+  return {
+    localUri: new File(directory, id + '-original.' + extension).uri,
+    displayLocalUri: new File(directory, id + '-display.jpg').uri,
+    thumbnailLocalUri: new File(directory, id + '-thumbnail.jpg').uri,
+  };
+}
+
+type BeforeCapture = (media: CapturedMedia) => Promise<void>;
 
 export function isTransientMediaUploadError(message: string): boolean {
   const normalizedMessage = message.toLocaleLowerCase();
@@ -210,7 +247,7 @@ async function ensureCameraPermission(
 }
 
 /** Live-capture a photo (camera only — no gallery). */
-export async function captureReportPhoto(): Promise<{
+export async function captureReportPhoto(beforeCopy?: BeforeCapture): Promise<{
   media: CapturedMedia | null;
   error: string | null;
 }> {
@@ -238,6 +275,8 @@ export async function captureReportPhoto(): Promise<{
     if (!asset.width || !asset.height) {
       return { media: null, error: 'Could not read photo dimensions.' };
     }
+    await beforeCopy?.({ id: mediaId, type: 'photo', mimeType, extension, durationSeconds: null,
+      ...captureFiles(mediaId, extension) });
     const persistedFile = await persistCapturedMedia(
       asset.uri,
       mediaId,
@@ -293,7 +332,7 @@ export async function captureReportPhoto(): Promise<{
 }
 
 /** Live-capture a short video (camera only — no gallery). */
-export async function captureReportVideo(): Promise<{
+export async function captureReportVideo(beforeCopy?: BeforeCapture): Promise<{
   media: CapturedMedia | null;
   error: string | null;
 }> {
@@ -331,13 +370,15 @@ export async function captureReportVideo(): Promise<{
     const mediaId = randomUuid();
     const mimeType = asset.mimeType ?? 'video/mp4';
     const extension = extensionForMime(mimeType, 'mp4');
+    await beforeCopy?.({ id: mediaId, type: 'video', mimeType, extension, durationSeconds,
+      ...captureFiles(mediaId, extension), displayLocalUri: undefined });
     const persistedFile = await persistCapturedMedia(
       asset.uri,
       mediaId,
       extension,
     );
     if (persistedFile.size > MAX_VIDEO_BYTES) {
-      deletePersistedReportMedia({
+      if (!beforeCopy) deletePersistedReportMedia({
         id: mediaId,
         type: 'video',
         localUri: persistedFile.uri,

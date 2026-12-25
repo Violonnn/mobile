@@ -104,6 +104,7 @@ export function useOfficialRegistrationFlow() {
   const requestGenerationRef = useRef(0);
   const sendLockRef = useRef<number | null>(null);
   const verifyLockRef = useRef<number | null>(null);
+  const registrationProof = useRef('');
   const submitLockRef = useRef<number | null>(null);
   const routeParamRef = useRef(firstParam(params.token));
 
@@ -426,6 +427,7 @@ export function useOfficialRegistrationFlow() {
         return false;
       }
 
+      registrationProof.current = result.proof ?? '';
       setPhoneVerified(true);
       setStep(2);
       return true;
@@ -495,6 +497,7 @@ export function useOfficialRegistrationFlow() {
 
     try {
       const result = await registerOfficialAccount({
+        proof: registrationProof.current,
         token,
         lastName,
         firstName,

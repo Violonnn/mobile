@@ -36,6 +36,7 @@ type Props = {
   onToggleExactLocation: (value: boolean) => void;
   error: string | null;
   submitting: boolean;
+  draftOnly?: boolean;
   onEditLocation: () => void;
   onEditEvidence: () => void;
   onEditDetails: () => void;
@@ -105,6 +106,7 @@ export default function ReviewStep({
   onToggleExactLocation,
   error,
   submitting,
+  draftOnly,
   onEditLocation,
   onEditEvidence,
   onEditDetails,
@@ -217,12 +219,12 @@ export default function ReviewStep({
         onPress={onSubmit}
         disabled={submitting}
         accessibilityRole="button"
-        accessibilityLabel="Send report"
+        accessibilityLabel={draftOnly ? 'Save local draft' : 'Send report'}
       >
         {submitting ? (
           <ActivityIndicator color={reportColors.white} />
         ) : (
-          <Text style={styles.primaryButtonText}>Send report</Text>
+          <Text style={styles.primaryButtonText}>{draftOnly ? 'Save local draft' : 'Send report'}</Text>
         )}
       </TouchableOpacity>
     </View>

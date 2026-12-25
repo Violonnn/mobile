@@ -144,6 +144,7 @@ export default function ReviewDecisionPanel(
         result = await claimReportReview({
           reportId: detail.id,
           takeOver: action === 'take_over',
+          expectedClaimant: detail.reviewClaimedById,
         });
       } else if (action === 'release') {
         result = await releaseReportReview({ reportId: detail.id, note });
@@ -178,6 +179,7 @@ export default function ReviewDecisionPanel(
       }
       if (result.error) {
         setError(result.error);
+        if (action === 'take_over') onChanged();
         return;
       }
       setDecision(null);
