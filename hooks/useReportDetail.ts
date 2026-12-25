@@ -1,7 +1,7 @@
 // hooks/useReportDetail.ts — local state for one opened report.
 // Pull-to-refresh uses the focused reports_map row only, so refreshing a detail
 // never re-fetches the full feed or all map markers.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   fetchMapReportById,
   type MapReportMarker,
@@ -69,7 +69,9 @@ export function useReportDetail(
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
-  const [previousSourceReport, setPreviousSourceReport] = useState(sourceReport);
+  const [selection, setSelection] = useState({ sourceReport, cacheScope });
+  const activeSelection = useRef<typeof selection | null>(null);
+  const latestRequest = useRef(0);
 
   const cachedSourceReport = sourceReport
     ? getCachedReportDetail(cacheScope, sourceReport.id)
@@ -77,8 +79,9 @@ export function useReportDetail(
 
   // Realtime/map or feed refreshes remain authoritative until this detail is
   // explicitly refreshed again, except for a fresh cached full detail.
-  if (sourceReport !== previousSourceReport) {
-    setPreviousSourceReport(sourceReport);
+  if (sourceReport !== selection.sourceReport || cacheScope !== selection.cacheScope) {
+    setSelection({ sourceReport, cacheScope });
+    setRefreshing(false);
     if (sourceReport) {
       // Fresh lifecycle facts take precedence over cached detail. Keep only the
       // previously loaded evidence so a claim/transfer update needs no re-signing.
@@ -89,17 +92,27 @@ export function useReportDetail(
         mediaError: cachedSourceReport.mediaError,
       } : sourceReport);
       setRefreshVersion((current) => current + 1);
+    } else {
+      setReport(null);
     }
     setRefreshError(null);
   }
 
-  const refresh = useCallback(async (options?: { showRefreshIndicator?: boolean }) => {
-    if (!sourceReport || sourceReport.isPending) return;
+  useLayoutEffect(() => {
+    activeSelection.current = selection;
+    return () => { activeSelection.current = null; };
+  }, [selection]);
 
-    const showRefreshIndicator = options?.showRefreshIndicator ?? true;
-    if (showRefreshIndicator) setRefreshing(true);
-    const result = await fetchMapReportById(sourceReport.id);
-    if (showRefreshIndicator) setRefreshing(false);
+  const refresh = useCallback(async (options?: { showRefreshIndicator?: boolean }) => {
+    if (!sourceReport || sourceReport.isPending || activeSelection.current !== selection) return;
+
+    const request = ++latestRequest.current;
+    setRefreshing(options?.showRefreshIndicator ?? true);
+    const result = await fetchMapReportById(sourceReport.id).catch(() => ({
+      report: null, error: 'Could not refresh this report.',
+    }));
+    if (activeSelection.current !== selection || latestRequest.current !== request) return;
+    setRefreshing(false);
 
     if (result.error || !result.report) {
       setRefreshError(result.error ?? 'Could not refresh this report.');
@@ -112,7 +125,7 @@ export function useReportDetail(
     // The inline comments hook watches this token and refreshes only this
     // report's currently visible comment/reply pages.
     setRefreshVersion((current) => current + 1);
-  }, [cacheScope, sourceReport]);
+  }, [cacheScope, selection, sourceReport]);
 
   useEffect(() => {
     if (
