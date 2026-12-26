@@ -9,6 +9,44 @@ from xml.etree import ElementTree
 
 FLOWS = ("phase2-android", "recovery-capture", "recovery-offline", "recovery-reconnect")
 
+# Emit fixed checkpoint labels only. Maestro output can contain input values.
+RECOVERY_CHECKPOINTS = (
+    ("resident-login-phone", "resident sign-in"),
+    ("open profile", "resident workspace"),
+    ("take a photo", "open camera"),
+    ("shutter_button", "take fixture photo"),
+    ("done_button", "accept fixture photo"),
+    ("view photo", "review captured photo"),
+    ("continue to report details", "open report details"),
+    ("select incident barangay", "open online barangay list"),
+    ("ci device barangay", "online barangay entry"),
+    ("prepare a local report", "offline reporting entry"),
+    ("inspect photo", "inspect recovered photo"),
+    ("close preview", "dismiss photo preview"),
+    ("discard from device", "discard recovered photo"),
+    ("log out", "resident account switch"),
+)
+
+
+def diagnose(log_tail):
+    last_checkpoint = None
+    transport_failure = False
+    for line in log_tail.splitlines():
+        lower = line.lower()
+        for marker, label in RECOVERY_CHECKPOINTS:
+            if marker in lower:
+                last_checkpoint = label
+        if any(marker in lower for marker in (
+            "deviceserverdiedexception", "device offline", "connection closed", "channel shutdown"
+        )):
+            transport_failure = True
+    if last_checkpoint:
+        print("Last Android recovery checkpoint mentioned: " + last_checkpoint)
+    else:
+        print("Maestro reported no known Android recovery checkpoint.")
+    if transport_failure:
+        print("Maestro reported a device transport error.")
+
 
 def validate(path):
     root = ElementTree.parse(path).getroot()
@@ -39,6 +77,11 @@ def read_summary(data):
 
 if __name__ == "__main__" and sys.argv[1:] == ["--read"]:
     print(json.dumps(read_summary(sys.stdin.buffer.read(65537))))
+elif __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--diagnose" and sys.argv[2] in FLOWS[1:]:
+    log = Path(os.environ["RUNNER_TEMP"]) / (sys.argv[2] + ".log")
+    with log.open("rb") as source:
+        source.seek(max(0, log.stat().st_size - 65536))
+        diagnose(source.read(65536).decode("utf8", errors="replace"))
 elif __name__ == "__main__" and len(sys.argv) == 1:
     directory = Path(os.environ["RUNNER_TEMP"])
     for flow in FLOWS:
