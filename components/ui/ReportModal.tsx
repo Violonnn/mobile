@@ -92,13 +92,13 @@ export default function ReportModal({ ownerId, visible, draftOnly = false, acces
   const handleDone = useCallback(() => {
     setBarangayPickerVisible(false);
     onClose();
-    if (submittedIdRef.current && !flow.outsideCoverage) {
+    if (submittedIdRef.current && !flow.outsideCoverage && !draftOnly) {
       const submittedReportId = submittedIdRef.current;
       submittedIdRef.current = null;
       onSubmitted?.(submittedReportId);
     }
     submittedIdRef.current = null;
-  }, [onClose, onSubmitted, flow.outsideCoverage]);
+  }, [onClose, onSubmitted, flow.outsideCoverage, draftOnly]);
 
   const handleSubmit = useCallback(async () => {
     await flow.submit();
@@ -322,6 +322,7 @@ export default function ReportModal({ ownerId, visible, draftOnly = false, acces
                       syncStatus={flow.syncStatus}
                       syncError={flow.syncError}
                       canRetry={flow.syncCanRetry}
+                      offline={draftOnly}
                       onRetry={flow.retrySync}
                       onDone={handleDone}
                     />

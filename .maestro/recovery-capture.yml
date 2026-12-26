@@ -1,0 +1,43 @@
+appId: com.yourcompany.disasterlink
+name: Capture an unsent photo before interruption
+---
+- launchApp:
+    clearState: true
+    permissions:
+      camera: allow
+      location: deny
+- extendedWaitUntil:
+    visible:
+      id: resident-login-phone
+    timeout: 45000
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_A}
+- tapOn: Report an emergency
+- extendedWaitUntil:
+    visible: Take a photo
+    timeout: 20000
+- tapOn: Take a photo
+# The API 35 emulator uses the stock camera with a virtual scene.
+- extendedWaitUntil:
+    visible:
+      id: '.*:id/shutter_button'
+    timeout: 20000
+- tapOn:
+    id: '.*:id/shutter_button'
+- tapOn:
+    id: '.*:id/done_button'
+- extendedWaitUntil:
+    visible: View photo
+    timeout: 30000
+# Verify the online directory is ready before the next flow cuts connectivity.
+- tapOn: Continue to report details
+- extendedWaitUntil:
+    visible: Select incident barangay
+    timeout: 15000
+- tapOn: Select incident barangay
+- extendedWaitUntil:
+    visible: 'Select CI Device Barangay|CI Device Barangay'
+    timeout: 15000
+- stopApp

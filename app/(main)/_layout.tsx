@@ -168,7 +168,7 @@ export default function MainLayout() {
       {workspace}
       {reportOwner && (
         <ReportModal
-          key={reportOwner}
+          key={`report-${reportOwner}`}
           ownerId={reportOwner}
           visible
           draftOnly={access.status === 'draft'}

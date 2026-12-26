@@ -155,10 +155,12 @@ test('resident foreground checks hide protected content and ignore a superseded 
   const tabs = layout.render().children[0].children[0].children[0];
   const bar = (tabs.props.tabBar as (props: object) => Node)({});
   (bar.props.onReportPress as () => void)();
-  assert.equal(layout.renderTree().children[1].props.accessAllowed, true);
+  const [workspace, modal] = layout.renderTree().children;
+  assert.equal(modal.props.accessAllowed, true);
+  assert.notEqual(workspace.props.key, modal.props.key, 'workspace and modal are keyed siblings');
   layout.foreground();
   assert.notEqual(layout.render().type, 'ResidentDataProvider');
-  assert.equal(layout.renderTree().children[1].props.key, 'resident-a');
+  assert.equal(layout.renderTree().children[1].props.key, modal.props.key);
   assert.equal(layout.renderTree().children[1].props.accessAllowed, false);
   layout.auth('USER_UPDATED', 'resident-a');
   await layout.resolveResident(2, { status: 'denied' });
@@ -316,5 +318,25 @@ test('offline resident access exposes only the draft action and drops it on acco
   assert.ok(!layout.renderTree().children[1]);
   await layout.resolveResident(1, { status: 'denied' });
   assert.notEqual(layout.render().type, 'ResidentDataProvider');
+  layout.cleanup();
+});
+
+test('the open report keeps its identity when the resident workspace falls back offline', async () => {
+  const layout = loadLayout('resident');
+  layout.auth('INITIAL_SESSION', 'resident-a');
+  await layout.resolveResident(0, { status: 'allowed', destination: '/(main)/home' });
+  const tabs = layout.render().children[0].children[0].children[0];
+  const nav = (tabs.props.tabBar as (props: object) => Node)({});
+  (nav.props.onReportPress as () => void)();
+  const onlineModal = layout.renderTree().children[1];
+  layout.foreground();
+  await layout.resolveResident(1, { status: 'draft', ownerId: 'resident-a' });
+  const offlineModal = layout.renderTree().children[1];
+  assert.equal(offlineModal.props.key, onlineModal.props.key);
+  assert.equal(offlineModal.props.accessAllowed, true);
+  assert.equal(offlineModal.props.draftOnly, true);
+  assert.notEqual(layout.render().type, 'ResidentDataProvider');
+  layout.auth('SIGNED_IN', 'resident-b');
+  assert.ok(!layout.renderTree().children[1]);
   layout.cleanup();
 });

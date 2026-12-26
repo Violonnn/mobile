@@ -1,0 +1,45 @@
+appId: com.yourcompany.disasterlink
+name: Recover interrupted capture only for its owner
+---
+- launchApp
+- runFlow: helpers/recovery-open.yml
+- extendedWaitUntil:
+    visible: 'Inspect photo 1 from Unfinished photo 1'
+    timeout: 20000
+- tapOn: Inspect photo 1 from Unfinished photo 1
+- assertVisible: Close preview
+- tapOn: Close preview
+- tapOn: Discard from device
+- tapOn: Cancel
+- assertVisible: Inspect photo 1 from Unfinished photo 1
+- runFlow: helpers/recovery-logout.yml
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_B}
+- runFlow: helpers/recovery-open.yml
+- waitForAnimationToEnd
+- assertNotVisible: 'Inspect photo.*'
+- assertNotVisible: Discard from device
+- assertNotVisible: 'Saved .* unavailable.*'
+- runFlow: helpers/recovery-logout.yml
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_A}
+- runFlow: helpers/recovery-open.yml
+- extendedWaitUntil:
+    visible: Inspect photo 1 from Unfinished photo 1
+    timeout: 20000
+- tapOn: Discard from device
+- tapOn:
+    id: android:id/button1
+- extendedWaitUntil:
+    notVisible: Discard from device
+    timeout: 15000
+- stopApp
+- launchApp
+- runFlow: helpers/recovery-open.yml
+- waitForAnimationToEnd
+- assertNotVisible: 'Inspect photo.*'
+- assertNotVisible: 'Saved .* unavailable.*'

@@ -1,4 +1,4 @@
-name: Phase 2 Android flow
+name: Android isolation and device recovery
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ jobs:
   resident-account-switch:
     name: Resident account isolation on Android
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 65
     env:
       EXPO_NO_DOTENV: '1'
       EXPO_PUBLIC_DEMO_AUTH_MODE: 'false'
@@ -90,33 +90,25 @@ jobs:
           echo 'Disposable resident PIN login endpoint failed readiness.' >&2
           exit 1
 
-      - name: Exercise resident report access on Android
-        timeout-minutes: 12
+      - name: Exercise resident isolation and interrupted capture recovery
+        timeout-minutes: 22
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: bash scripts/run-phase2-android-flow.sh
+          script: bash scripts/run-phase2-android-flow.sh && bash scripts/run-android-recovery.sh
 
-      - name: Remove synthetic sign-in values from the test report
-        id: sanitize-result
-        if: ${{ !cancelled() }}
-        run: |
-          report="$RUNNER_TEMP/phase2-android.xml"
-          if [[ -s "$report" ]]; then
-            sed -i -e "s/$PHASE2_PHONE_A/[fixture phone]/g" \
-              -e "s/$PHASE2_PHONE_B/[fixture phone]/g" -e "s/$PHASE2_TEST_PIN/[fixture PIN]/g" "$report"
-          fi
+      - name: Validate four Android results
+        run: python3 scripts/android-evidence.py
 
       - name: Publish Android flow result
-        if: ${{ !cancelled() && steps.sanitize-result.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: phase2-android-result
-          path: ${{ runner.temp }}/phase2-android.xml
-          if-no-files-found: ignore
+          name: android-recovery-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/android-evidence.json
+          if-no-files-found: error
           retention-days: 14
 
       - name: Stop disposable Supabase

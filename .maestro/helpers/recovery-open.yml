@@ -1,0 +1,9 @@
+appId: com.yourcompany.disasterlink
+---
+- extendedWaitUntil:
+    visible: Open profile
+    timeout: 45000
+- tapOn: Report an emergency
+- extendedWaitUntil:
+    visible: Take a photo
+    timeout: 20000

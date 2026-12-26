@@ -22,6 +22,7 @@ type Props = {
   syncStatus: SyncStatus;
   syncError: string | null;
   canRetry: boolean;
+  offline?: boolean;
   onRetry: () => void;
   onDone: () => void;
 };
@@ -33,6 +34,7 @@ export default function SuccessStep({
   syncStatus,
   syncError,
   canRetry,
+  offline = false,
   onRetry,
   onDone,
 }: Props) {
@@ -55,7 +57,7 @@ export default function SuccessStep({
 
   const synced = syncStatus === 'synced';
   const failed = syncStatus === 'failed';
-  const delayed = syncStatus === 'delayed';
+  const delayed = syncStatus === 'delayed' || (offline && syncStatus === 'syncing');
   const statusTitle = synced
     ? destinationBarangayName
       ? `Sent to Brgy. ${destinationBarangayName}`
@@ -68,7 +70,9 @@ export default function SuccessStep({
   const statusMessage = failed
     ? syncError ?? 'We could not send your report. Please try again.'
     : delayed
-      ? 'You can retry now or reopen the report form to retry later.'
+      ? offline
+        ? 'This report is saved on this device. Reconnect to continue sending.'
+        : 'You can retry now or reopen the report form to retry later.'
       : synced
         ? null
         : 'Please keep this screen open while we send your report.';
@@ -103,7 +107,7 @@ export default function SuccessStep({
         {statusMessage ? (
           <Text style={styles.deliveryStatusMessage}>{statusMessage}</Text>
         ) : null}
-        {(failed || delayed) && canRetry ? (
+        {(failed || delayed) && canRetry && !offline ? (
           <TouchableOpacity
             style={[styles.primaryButton, styles.residentPrimaryButton]}
             onPress={onRetry}

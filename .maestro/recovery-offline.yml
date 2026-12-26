@@ -1,0 +1,16 @@
+appId: com.yourcompany.disasterlink
+name: Offline cold start permits only local preparation
+---
+- launchApp
+- extendedWaitUntil:
+    visible: Prepare a local report
+    timeout: 45000
+- assertNotVisible: Open profile
+- tapOn: Prepare a local report
+- extendedWaitUntil:
+    visible: Take a photo
+    timeout: 15000
+- assertVisible: 'Local draft only.*'
+- assertNotVisible: 'Inspect photo.*'
+- assertNotVisible: 'Retry sending.*'
+- stopApp

@@ -980,6 +980,24 @@ function mountSavedEvidence(queue: typeof import('../lib/reportQueue'), worker: 
     render: () => view.render({ ownerId: 'reporter', activeIds: [], draftOnly: false }) };
 }
 
+test('offline delivery lets the resident leave a queued report safely', () => {
+  let continued = false;
+  const modal = mountFixture('../components/report/SuccessStep.tsx', {
+    'react-native': { View: 'View', Text: 'Text', TouchableOpacity: 'TouchableOpacity', ActivityIndicator: 'Indicator' },
+    '@expo/vector-icons': { Ionicons: 'Icon' },
+    'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' },
+      useSharedValue: (value: unknown) => ({ value }), useAnimatedStyle: () => ({}) },
+    '../../styles/screens/report.styles': { reportStyles: {}, reportColors: {} },
+  }, false);
+  const tree = modal.render({ syncStatus: 'syncing', offline: true, canRetry: true,
+    onDone: () => { continued = true; } });
+  const [button] = findNodes(tree, node => node.props.accessibilityLabel === 'Continue using the app');
+  assert.ok(button, 'the connection loss does not trap the resident in the delivery screen');
+  press(button);
+  assert.equal(continued, true);
+  assert.equal(findNodes(tree, node => node.props.accessibilityLabel === 'Retry sending report').length, 0);
+});
+
 for (const reopened of [false, true]) {
   test('rendered retry recovers an exhausted operation, reopened=' + reopened, async () => {
     const queue = loadStorageQueue(new Map());

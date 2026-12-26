@@ -1,0 +1,7 @@
+appId: com.yourcompany.disasterlink
+---
+- tapOn: Close report
+- tapOn:
+    id: android:id/button1
+- tapOn: Open profile
+- runFlow: phase2-resident-logout.yml
