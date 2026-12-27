@@ -21,6 +21,7 @@ RECOVERY_CHECKPOINTS = (
     ("view photo", "review captured photo"),
     ("continue to report details", "open report details"),
     ("select incident barangay", "open online barangay list"),
+    ("resident-select-barangay", "resident barangay picker button"),
     ("ci device barangay", "online barangay entry"),
     ("prepare a local report", "offline reporting entry"),
     ("inspect photo", "inspect recovered photo"),
@@ -48,6 +49,33 @@ def diagnose(log_tail):
         print("Maestro reported no known Android recovery checkpoint.")
     if transport_failure:
         print("Maestro reported a device transport error.")
+
+
+RECOVERY_SCREENS = {
+    "resident-report-action": "resident report action",
+    "Take a photo": "report evidence form",
+    "View photo": "captured photo preview action",
+    "Back to evidence": "report details form",
+    "Loading barangays\u2026": "barangay list is loading",
+    "resident-select-barangay": "barangay picker button",
+    "Select barangay": "barangay picker",
+    "Change barangay": "barangay picker",
+    "CI Device Barangay": "seeded barangay",
+    "Offline reporting": "offline workspace",
+    "Could not check resident access": "access unavailable",
+}
+
+
+def diagnose_screen(raw):
+    start = raw.find(b"<hierarchy")
+    end = raw.find(b"</hierarchy>")
+    if start < 0 or end < start:
+        raise ValueError("No screen hierarchy")
+    screen = ElementTree.fromstring(raw[start:end + len(b"</hierarchy>")])
+    labels = {node.get(key, "") for node in screen.iter("node") for key in ("text", "content-desc", "resource-id")}
+    labels |= {label.rsplit(":id/", 1)[-1] for label in labels if ":id/" in label}
+    visible = sorted({message for label, message in RECOVERY_SCREENS.items() if label in labels})
+    print("Visible recovery screen markers: " + (", ".join(visible) or "none"))
 
 
 def validate(path):
@@ -79,6 +107,11 @@ def read_summary(data):
 
 if __name__ == "__main__" and sys.argv[1:] == ["--read"]:
     print(json.dumps(read_summary(sys.stdin.buffer.read(65537))))
+elif __name__ == "__main__" and sys.argv[1:] == ["--screen"]:
+    try:
+        diagnose_screen(sys.stdin.buffer.read(262145))
+    except (ValueError, ElementTree.ParseError):
+        sys.exit(2)
 elif __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--diagnose" and sys.argv[2] in FLOWS[1:]:
     log = Path(os.environ["RUNNER_TEMP"]) / (sys.argv[2] + ".log")
     with log.open("rb") as source:

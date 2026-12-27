@@ -303,6 +303,7 @@ export default function DetailsStep({
             </Text>
             {onOpenBarangayPicker ? (
               <TouchableOpacity
+                testID="resident-select-barangay"
                 onPress={onOpenBarangayPicker}
                 disabled={submitting || barangays.length === 0}
                 accessibilityRole="button"

@@ -36,11 +36,13 @@ name: Capture an unsent photo before interruption
     timeout: 15000
 - tapOn:
     text: 'Continue to report details|^Continue$'
-- extendedWaitUntil:
-    visible: 'Select incident barangay|Change incident barangay'
+- scrollUntilVisible:
+    element:
+      id: resident-select-barangay
+    direction: DOWN
     timeout: 15000
 - tapOn:
-    text: 'Select incident barangay|Change incident barangay'
+    id: resident-select-barangay
 - extendedWaitUntil:
     visible: 'Select CI Device Barangay|CI Device Barangay'
     timeout: 15000

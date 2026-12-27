@@ -13,6 +13,8 @@ flow() {
   if (( result != 0 )); then
     echo "Android recovery flow exited with status $result."
     python3 scripts/android-evidence.py --diagnose "$1" || echo 'Android recovery diagnostics unavailable.'
+    device exec-out uiautomator dump /dev/tty 2>/dev/null |
+      python3 scripts/android-evidence.py --screen || echo 'Android recovery screen diagnostics unavailable.'
     return "$result"
   fi
 }
