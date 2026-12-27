@@ -1,23 +1,20 @@
 appId: com.yourcompany.disasterlink
 name: Capture an unsent photo before interruption
 ---
+# The preceding isolation flow finishes as Resident A.
+- stopApp
 - launchApp:
-    clearState: true
     permissions:
       camera: allow
-      location: deny
 - extendedWaitUntil:
     visible:
-      id: resident-login-phone
+      id: resident-report-action
     timeout: 45000
-- runFlow:
-    file: helpers/phase2-resident-login.yml
-    env:
-      PHONE: ${PHONE_A}
-- tapOn: Report an emergency
+- tapOn: Profile
 - extendedWaitUntil:
-    visible: Take a photo
-    timeout: 20000
+    visible: Fixture Alpha Resident
+    timeout: 15000
+- runFlow: helpers/recovery-open.yml
 - tapOn: Take a photo
 # The API 35 emulator uses the stock camera with a virtual scene.
 - extendedWaitUntil:

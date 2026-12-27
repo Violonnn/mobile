@@ -165,6 +165,7 @@ const ReportButton = memo(function ReportButton({
         />
         <Animated.View style={{ transform: [{ scale: buttonScale }] }}>
           <Pressable
+            testID="resident-report-action"
             style={[
               styles.reportButton,
               deliveryState === 'not-sent' && styles.reportButtonNotSent,

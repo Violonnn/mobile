@@ -13,6 +13,8 @@ FLOWS = ("phase2-android", "recovery-capture", "recovery-offline", "recovery-rec
 RECOVERY_CHECKPOINTS = (
     ("resident-login-phone", "resident sign-in"),
     ("open profile", "resident workspace"),
+    ("resident-report-action", "resident report button"),
+    ("fixture alpha resident", "confirmed Resident A"),
     ("take a photo", "open camera"),
     ("shutter_button", "take fixture photo"),
     ("done_button", "accept fixture photo"),
