@@ -1,9 +1,8 @@
 import { isIncidentType, type IncidentType } from './incidentTypes';
-import { resolveSignedMediaUrls } from './mediaUrlCache';
 import { supabase } from './supabase';
 import { RESIDENT_STAGE_TONES, residentStageTone, type LifecycleSummary, type StageTone } from './reportLifecycle';
-import { mapPublicResidentReportRecord, type PublicResidentReport } from './reportPublication';
-import { mapPublicPhotoUrlPairs } from './publicPhotoPairs';
+import { mapPublicReportRows, resolvePublicPhotoRows, type PublicResidentReport } from './reportPublication';
+import { mapPublicPhotoUrlPairs, publicPhotoPaths } from './publicPhotoPairs';
 
 export type PublicIncidentStatusFilter = 'all' | 'confirmed' | 'response_ongoing' | 'resolved' | 'withdrawn';
 export const PUBLIC_INCIDENT_STATUS_OPTIONS: { value: PublicIncidentStatusFilter; label: string }[] = [
@@ -92,8 +91,8 @@ export type PublicIncident = {
   publicCorrection: string | null;
   linkedReportCount: number;
   publicPhotoIdentities: string[];
-  publicPhotoThumbnails: Array<string | null>;
-  publicPhotoDisplays: Array<string | null>;
+  publicPhotoThumbnails: (string | null)[];
+  publicPhotoDisplays: (string | null)[];
   photoError: string | null;
 };
 export type PublicIncidentUpdate = { occurredAt: string; entryType: string; publicText: string };
@@ -102,58 +101,50 @@ type PublicRow = Record<string, unknown>;
 
 /** Preserve separate report posts while replacing refreshed versions of the same post. */
 export function mergePublicIncidentPosts(current: PublicIncident[], incoming: PublicIncident[]): PublicIncident[] {
-  return [...new Map([...current, ...incoming].map((incident) => [incident.reportId ?? incident.incidentCaseId, incident])).values()];
+  return [...new Map([...current, ...incoming].map(incident => [
+    incident.reportId ? `report:${incident.reportId}` : `incident:${incident.incidentCaseId}`, incident,
+  ])).values()];
 }
 
 function optionalText(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value : null;
 }
 
-async function mapPublicRows(rows: PublicRow[]): Promise<PublicIncident[]> {
-  const paths = rows.flatMap((row) => [
-    ...(Array.isArray(row.public_photo_display_paths) ? row.public_photo_display_paths : []),
-    ...(Array.isArray(row.public_photo_thumbnail_paths) ? row.public_photo_thumbnail_paths : []),
-  ]).filter((path): path is string => typeof path === 'string');
-  // Only paths explicitly returned by the public projection are ever signed.
-  const signed = paths.length ? await resolveSignedMediaUrls({
-    bucket: 'report-media', storagePaths: [...new Set(paths)], variant: 'public-photo',
-  }) : { urls: new Map<string, string>(), error: null };
-  return rows.map((row) => {
-    const publicLocationMode = row.public_location_mode === 'exact_for_safety'
-      ? 'exact_for_safety' : row.public_location_mode === 'approximate_area' ? 'approximate_area' : 'barangay_only';
-    const approximateArea = publicLocationMode === 'approximate_area' && row.approx_latitude != null && row.approx_longitude != null
-      ? { latitude: Number(row.approx_latitude), longitude: Number(row.approx_longitude) } : null;
-    const exactLocation = publicLocationMode === 'exact_for_safety' && row.exact_latitude != null && row.exact_longitude != null && optionalText(row.safety_location_reason)
-      ? { latitude: Number(row.exact_latitude), longitude: Number(row.exact_longitude), reason: String(row.safety_location_reason) } : null;
-    const photoPairs = mapPublicPhotoUrlPairs(
-      row.public_photo_display_paths,
-      row.public_photo_thumbnail_paths,
-      signed.urls,
-    );
-    return {
-      incidentCaseId: String(row.incident_case_id),
-      incidentType: isIncidentType(row.incident_type) ? row.incident_type : null,
-      publicTypeLabel: String(row.public_type_label ?? 'Incident'),
-      publicTitle: optionalText(row.public_title),
-      publicCaption: optionalText(row.public_caption),
-      publicLandmark: optionalText(row.public_landmark),
-      engagement: {
-        upvoteCount: Number(row.support_count ?? 0),
-        commentCount: Number(row.comment_count ?? 0),
-        hasUpvoted: row.has_supported === true,
-      },
-      barangayName: String(row.barangay_name ?? 'Municipality'),
-      publicLocationMode, approximateArea, exactLocation,
-      publicStatus: String(row.public_status ?? 'confirmed'),
-      confirmedAt: optionalText(row.confirmed_at), lastPublicUpdateAt: optionalText(row.last_public_update_at),
-      latestPublicUpdate: optionalText(row.latest_public_update), publicSummary: optionalText(row.public_summary),
-      publicCorrection: optionalText(row.public_correction), linkedReportCount: Number(row.linked_report_count ?? 0),
-      publicPhotoIdentities: photoPairs.map((pair) => pair.identity),
-      publicPhotoThumbnails: photoPairs.map((pair) => pair.thumbnailUrl),
-      publicPhotoDisplays: photoPairs.map((pair) => pair.displayUrl),
-      photoError: signed.error,
-    };
-  });
+function mapPublicIncidentRow(row: PublicRow, signed?: Awaited<ReturnType<typeof resolvePublicPhotoRows>>): PublicIncident {
+  const publicLocationMode = row.public_location_mode === 'exact_for_safety'
+    ? 'exact_for_safety' : row.public_location_mode === 'approximate_area' ? 'approximate_area' : 'barangay_only';
+  const approximateArea = publicLocationMode === 'approximate_area' && row.approx_latitude != null && row.approx_longitude != null
+    ? { latitude: Number(row.approx_latitude), longitude: Number(row.approx_longitude) } : null;
+  const exactLocation = publicLocationMode === 'exact_for_safety' && row.exact_latitude != null && row.exact_longitude != null && optionalText(row.safety_location_reason)
+    ? { latitude: Number(row.exact_latitude), longitude: Number(row.exact_longitude), reason: String(row.safety_location_reason) } : null;
+  const photoPairs = signed ? mapPublicPhotoUrlPairs(
+    row.public_photo_display_paths,
+    row.public_photo_thumbnail_paths,
+    signed.urls,
+  ) : [];
+  return {
+    incidentCaseId: String(row.incident_case_id),
+    incidentType: isIncidentType(row.incident_type) ? row.incident_type : null,
+    publicTypeLabel: String(row.public_type_label ?? 'Incident'),
+    publicTitle: optionalText(row.public_title),
+    publicCaption: optionalText(row.public_caption),
+    publicLandmark: optionalText(row.public_landmark),
+    engagement: {
+      upvoteCount: Number(row.support_count ?? 0),
+      commentCount: Number(row.comment_count ?? 0),
+      hasUpvoted: row.has_supported === true,
+    },
+    barangayName: String(row.barangay_name ?? 'Municipality'),
+    publicLocationMode, approximateArea, exactLocation,
+    publicStatus: String(row.public_status ?? 'confirmed'),
+    confirmedAt: optionalText(row.confirmed_at), lastPublicUpdateAt: optionalText(row.last_public_update_at),
+    latestPublicUpdate: optionalText(row.latest_public_update), publicSummary: optionalText(row.public_summary),
+    publicCorrection: optionalText(row.public_correction), linkedReportCount: Number(row.linked_report_count ?? 0),
+    publicPhotoIdentities: photoPairs.map((pair) => pair.identity),
+    publicPhotoThumbnails: photoPairs.map((pair) => pair.thumbnailUrl),
+    publicPhotoDisplays: photoPairs.map((pair) => pair.displayUrl),
+    photoError: signed && publicPhotoPaths(row).some(path => !signed.urls.has(path)) ? signed.error : null,
+  };
 }
 
 export function mapPublicReportToIncident(report: PublicResidentReport): PublicIncident {
@@ -186,25 +177,45 @@ export function mapPublicReportToIncident(report: PublicResidentReport): PublicI
   };
 }
 
-export async function fetchPublicIncidents(options?: { barangayId?: string | null; limit?: number; offset?: number }): Promise<{
+export async function fetchPublicIncidents(options?: {
+  barangayId?: string | null;
+  limit?: number;
+  offset?: number;
+  includeMedia?: boolean;
+  signal?: AbortSignal;
+}): Promise<{
   incidents: PublicIncident[]; error: string | null;
 }> {
   try {
-    const { data, error } = await supabase.rpc('list_public_community_posts', {
+    const query = supabase.rpc('list_public_community_posts', {
       p_barangay_id: options?.barangayId ?? null,
       p_limit: Math.max(1, Math.min(options?.limit ?? 50, 100)),
       p_offset: Math.max(0, options?.offset ?? 0),
     });
+    const { data, error } = await (options?.signal ? query.abortSignal(options.signal) : query);
     if (error) return { incidents: [], error: error.message };
-    const posts = (data ?? []) as { post_kind?: unknown; post_data?: unknown }[];
-    const incidents = await Promise.all(posts.map(async (post) => {
-      const row = (post.post_data ?? {}) as PublicRow;
-      if (post.post_kind === 'report') {
-        return mapPublicReportToIncident(await mapPublicResidentReportRecord(row));
+    if (options?.signal?.aborted) return { incidents: [], error: 'Public report lookup interrupted.' };
+    const posts = ((data ?? []) as { post_kind?: unknown; post_data?: unknown }[]).map(post => {
+      const { post_kind: kind, post_data: data } = post;
+      if ((kind !== 'report' && kind !== 'incident') || !data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('Invalid public post');
       }
-      const [incident] = await mapPublicRows([row]);
-      return incident;
-    }));
+      const row = data as PublicRow;
+      if (!optionalText(row.incident_case_id) || (kind === 'report' && !optionalText(row.report_id))) {
+        throw new Error('Invalid public post identity');
+      }
+      return { kind, row };
+    });
+    const includeMedia = options?.includeMedia !== false;
+    // Sign only paths from the public projection, once per page and bucket.
+    const photos = includeMedia ? resolvePublicPhotoRows(posts.map(post => post.row)) : undefined;
+    const [reports, signedPhotos] = await Promise.all([
+      mapPublicReportRows(posts.filter(post => post.kind === 'report').map(post => post.row), { includeMedia, photos }),
+      photos,
+    ]);
+    let reportIndex = 0;
+    const incidents = posts.map(({ kind, row }) => kind === 'report'
+      ? mapPublicReportToIncident(reports[reportIndex++]) : mapPublicIncidentRow(row, signedPhotos));
     return { incidents, error: null };
   } catch {
     return { incidents: [], error: 'Could not load incidents. Check your connection and try again.' };
@@ -217,7 +228,8 @@ export async function fetchPublicIncident(incidentCaseId: string): Promise<{
   try {
     const { data, error } = await supabase.rpc('get_public_incident', { p_incident_case_id: incidentCaseId });
     if (error || !data?.incident) return { incident: null, updates: [], error: error?.message ?? 'This incident is no longer publicly available.' };
-    const [incident] = await mapPublicRows([data.incident as PublicRow]);
+    const row = data.incident as PublicRow;
+    const incident = mapPublicIncidentRow(row, await resolvePublicPhotoRows([row]));
     const updates = ((data.updates ?? []) as PublicRow[]).filter((row) => optionalText(row.public_text)).map((row) => ({
       occurredAt: String(row.occurred_at), entryType: String(row.entry_type), publicText: String(row.public_text),
     }));

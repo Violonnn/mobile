@@ -30,8 +30,8 @@ import { getGrantedMapGps, type GpsPosition } from '../../lib/location';
 import { getResidentMapTheme, type ResidentMapTheme } from '../../lib/mapPreferences';
 import { createMutableNumber } from '../../lib/mutableNumber';
 import { fetchMapReportById, type MapReportMarker } from '../../lib/reports';
-import { getReportPublicationPreferences, subscribeToReportPublicationChanges } from '../../lib/reportPublication';
-import { publicIncidentHasMapLocation, type PublicIncidentStatusFilter } from '../../lib/publicIncidents';
+import { fetchOwnMapLocationChoices, fetchPublicResidentReport, subscribeToReportPublicationChanges } from '../../lib/reportPublication';
+import { fetchPublicIncident, mapPublicReportToIncident, publicIncidentHasMapLocation, type PublicIncident, type PublicIncidentStatusFilter } from '../../lib/publicIncidents';
 import { evacuationStatusLabel, facilityTypeLabel } from '../../lib/resources';
 import {
   getResidentBottomNavigationHeight,
@@ -69,7 +69,7 @@ export default function MapScreen() {
     incidentId?: string | string[];
     openRequest?: string | string[];
   }>();
-  const { incidents, error: incidentsError, loading: incidentsLoading, reload: reloadIncidents, patchEngagement } = usePublicIncidents({ loadAll: true });
+  const { incidents, error: incidentsError, loading: incidentsLoading, reload: reloadIncidents, patchEngagement } = usePublicIncidents({ loadAll: true, includeMedia: false });
   const [publicLayerVisible, setPublicLayerVisible] = useState(true);
   const [publicStatus, setPublicStatus] = useState<PublicIncidentStatusFilter>('all');
   // selectedIncidentId opens the detail sheet; highlightedIncidentId drives the callout and pulsing marker.
@@ -81,14 +81,27 @@ export default function MapScreen() {
   const requestedPublicReportId = Array.isArray(publicReportId) ? publicReportId[0] : publicReportId;
   const requestedOpenKey = Array.isArray(openRequest) ? openRequest[0] : openRequest;
   const handledIncidentRequestRef = useRef<string | null>(null);
-  const eligiblePublicIncidents = incidents.filter(publicIncidentHasMapLocation);
-  const visibleIncidents = eligiblePublicIncidents.filter((incident) =>
-    publicStatus === 'all' || incident.publicStatus === publicStatus,
-  );
+  const eligiblePublicIncidents = useMemo(() => incidents.filter(publicIncidentHasMapLocation), [incidents]);
+  const visibleIncidents = useMemo(() => eligiblePublicIncidents.filter((incident) =>
+    publicStatus === 'all' || incident.publicStatus === publicStatus), [eligiblePublicIncidents, publicStatus]);
   const highlightedIncident = highlightedIncidentId
     ? eligiblePublicIncidents.find((incident) => (incident.reportId ?? incident.incidentCaseId) === highlightedIncidentId)
       ?? eligiblePublicIncidents.find((incident) => incident.incidentCaseId === highlightedIncidentId) ?? null
     : null;
+  const [calloutMedia, setCalloutMedia] = useState<{ source: PublicIncident; incident: PublicIncident } | null>(null);
+  useFocusEffect(useCallback(() => {
+    if (!highlightedIncident) return;
+    let active = true;
+    const lookup = highlightedIncident.reportId
+      ? fetchPublicResidentReport(highlightedIncident.reportId).then(({ report }) => report ? mapPublicReportToIncident(report) : null)
+      : fetchPublicIncident(highlightedIncident.incidentCaseId).then(({ incident }) => incident);
+    void lookup.then(incident => {
+      if (!active || !incident || !publicIncidentHasMapLocation(incident) || incident.publicStatus === 'withdrawn') return;
+      if (incident.incidentCaseId !== highlightedIncident.incidentCaseId || incident.reportId !== highlightedIncident.reportId) return;
+      setCalloutMedia({ source: highlightedIncident, incident });
+    });
+    return () => { active = false; setCalloutMedia(null); };
+  }, [highlightedIncident]));
   const {
     reports: loadedMarkers,
     error,
@@ -169,35 +182,14 @@ export default function MapScreen() {
   const mapErrorMessage = requestedOwnError ?? ownLocationPreferencesError ??
     ((incidentsError || error) ? 'Some map data could not refresh. Tap to retry.' : null);
   useEffect(() => {
-    let cancelled = false;
-    const allowedIds = new Set<string>();
-    const serverReportIds = ownerLocationRequest.markers.filter((marker) => !marker.isPending).map((marker) => marker.id).sort();
-
-    async function loadOwnerLocationChoices() {
-      let choiceLoadFailed = false;
-      // Use the existing owner-only RPC in small batches so every lookup is
-      // authorized to this resident without flooding PostgREST.
-      for (let start = 0; start < serverReportIds.length; start += 8) {
-        const batch = serverReportIds.slice(start, start + 8);
-        const results = await Promise.all(batch.map(async (reportId) => ({
-          reportId,
-          ...await getReportPublicationPreferences(reportId),
-        })));
-        if (cancelled) return;
-        for (const result of results) {
-          if (result.error) choiceLoadFailed = true;
-          if (result.preferences?.allowExactLocation) allowedIds.add(result.reportId);
-        }
-        setOwnerLocationChoices({
-          request: ownerLocationRequest,
-          allowedIds: new Set(allowedIds),
-          failed: start + batch.length === serverReportIds.length && choiceLoadFailed,
-        });
-      }
-    }
-
-    void loadOwnerLocationChoices();
-    return () => { cancelled = true; };
+    if (!ownerLocationRequest.ownerId) return;
+    const controller = new AbortController();
+    const serverReportIds = ownerLocationRequest.markers
+      .filter(marker => !marker.isPending && marker.reporter.id === ownerLocationRequest.ownerId).map(marker => marker.id);
+    void fetchOwnMapLocationChoices(serverReportIds, controller.signal).then(result => {
+      if (!controller.signal.aborted) setOwnerLocationChoices({ request: ownerLocationRequest, ...result });
+    });
+    return () => controller.abort();
   }, [ownerLocationRequest]);
 
   // Publicly shared reports use the privacy-limited, officially approved
@@ -761,7 +753,12 @@ export default function MapScreen() {
           />
         ) : highlightedIncident ? (
           <ResidentMapCallout
-            incident={highlightedIncident}
+            incident={calloutMedia?.source === highlightedIncident ? {
+              ...highlightedIncident,
+              publicPhotoThumbnails: calloutMedia.incident.publicPhotoThumbnails,
+              publicPhotoDisplays: calloutMedia.incident.publicPhotoDisplays,
+              publicPhotoIdentities: calloutMedia.incident.publicPhotoIdentities,
+            } : highlightedIncident}
             bottomOffset={highlightedReportBottomOffset}
             onClose={clearHighlightedIncident}
             onOpenDetails={() => {

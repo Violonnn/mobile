@@ -115,18 +115,18 @@ export function useOfficialReportQueue(scope: OfficialAccessScope | null, queue:
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
-  const reportsRef = useRef<OfficialReportQueueItem[]>([]);
+  const nextOffset = useRef(0);
+  const pageLoading = useRef(false);
   const hasLoadedRef = useRef(false);
   const loadSequence = useRef(0);
-
-  useEffect(() => {
-    reportsRef.current = reports;
-  }, [reports]);
 
   const channelName = useRealtimeChannelName('official-queue');
 
   const load = useCallback(async () => {
     const sequence = ++loadSequence.current;
+    pageLoading.current = false;
+    nextOffset.current = 0;
+    setHasMore(false);
     if (!scope) {
       hasLoadedRef.current = false;
       setReports([]);
@@ -145,7 +145,8 @@ export function useOfficialReportQueue(scope: OfficialAccessScope | null, queue:
       setReports(result.reports);
       setCounts(result.counts);
       setError(result.error);
-      setHasMore(result.reports.length < result.counts.total);
+      nextOffset.current = result.nextOffset ?? result.reports.length;
+      setHasMore(nextOffset.current > 0 && nextOffset.current < result.counts.total);
       hasLoadedRef.current = true;
     } catch {
       if (sequence !== loadSequence.current) return;
@@ -160,13 +161,15 @@ export function useOfficialReportQueue(scope: OfficialAccessScope | null, queue:
   }, [scope, queue]);
 
   const loadMore = useCallback(async () => {
-    if (!scope || loadingMore || !hasMore) return;
+    if (!scope || pageLoading.current || !hasMore || !nextOffset.current) return;
     const sequence = loadSequence.current;
+    const offset = nextOffset.current;
+    pageLoading.current = true;
     setLoadingMore(true);
     try {
       const result = await fetchOfficialReportQueue(scope, {
         limit: pageSize,
-        offset: reportsRef.current.length,
+        offset,
         queue,
       });
       if (sequence !== loadSequence.current) return;
@@ -176,7 +179,8 @@ export function useOfficialReportQueue(scope: OfficialAccessScope | null, queue:
       }
       setError(null);
       setCounts(result.counts);
-      setHasMore(reportsRef.current.length + result.reports.length < result.counts.total);
+      nextOffset.current = result.nextOffset ?? offset + result.reports.length;
+      setHasMore(nextOffset.current > offset && nextOffset.current < result.counts.total);
       setReports((current) => {
         const byId = new Map(current.map((report) => [report.id, report]));
         result.reports.forEach((report) => byId.set(report.id, report));
@@ -185,9 +189,12 @@ export function useOfficialReportQueue(scope: OfficialAccessScope | null, queue:
     } catch {
       if (sequence === loadSequence.current) setError('Could not load more reports. Please retry.');
     } finally {
-      if (sequence === loadSequence.current) setLoadingMore(false);
+      if (sequence === loadSequence.current) {
+        pageLoading.current = false;
+        setLoadingMore(false);
+      }
     }
-  }, [hasMore, loadingMore, scope, queue]);
+  }, [hasMore, scope, queue]);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);

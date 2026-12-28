@@ -68,9 +68,15 @@ export default function OfficialMapScreen() {
   const residentReports = useMayorMapReports(officialKind === 'Mayor');
 
   const officialReports = useOfficialReportQueue(officialKind === 'Mayor' ? null : scope);
-  const markers = useMemo(() => officialKind === 'Mayor' ? residentReports.reports : officialReports.reports.map(officialReportMapMarker).filter((marker): marker is MapReportMarker => marker !== null), [officialKind, residentReports.reports, officialReports.reports]);
+  const panelQueue = officialKind === 'MDRRMO' ? 'map_municipal_requests' : officialKind === 'BDRRMO' ? 'map_barangay_response' : null;
+  const responseQueue = useOfficialReportQueue(panelQueue ? scope : null, panelQueue ?? 'all');
+  const officialById = useMemo(() => new Map([...officialReports.reports, ...responseQueue.reports].map(report => [report.id, report])),
+    [officialReports.reports, responseQueue.reports]);
+  const markers = useMemo(() => officialKind === 'Mayor' ? residentReports.reports
+    : Array.from(officialById.values(), officialReportMapMarker).filter((marker): marker is MapReportMarker => marker !== null),
+    [officialKind, residentReports.reports, officialById]);
+  const responseMarkers = useMemo(() => responseQueue.reports.map(officialReportMapMarker).filter((marker): marker is MapReportMarker => marker !== null), [responseQueue.reports]);
   const { error, loading, reload } = officialKind === 'Mayor' ? residentReports : officialReports;
-  const officialById = useMemo(() => new Map(officialReports.reports.map((report) => [report.id, report])), [officialReports.reports]);
   const reportPresentation = useCallback((marker: MapReportMarker) => {
     const report = officialById.get(marker.id);
     if (!report) return null;
@@ -198,32 +204,6 @@ export default function OfficialMapScreen() {
       : null;
   }, [focusTarget, scopedMarkers]);
 
-  const escalatedReports = useMemo(
-    () =>
-      scopedMarkers
-        .filter((marker) => ['support_requested', 'transfer_requested'].includes(officialById.get(marker.id)?.lifecycleFacts.coordination ?? ''))
-        .sort(
-          (first, second) =>
-            new Date(second.created_at).getTime() - new Date(first.created_at).getTime(),
-        ),
-    [scopedMarkers, officialById],
-  );
-  const bdrrmoResponseReports = useMemo(
-    () =>
-      scopedMarkers
-        .filter(
-          (marker) =>
-            marker.status !== 'resolved' && marker.status !== 'closed',
-        )
-        .sort((first, second) => {
-          // New reports need verification before already-verified reports need a disposition.
-          const firstPriority = first.status === 'unverified' ? 0 : 1;
-          const secondPriority = second.status === 'unverified' ? 0 : 1;
-          if (firstPriority !== secondPriority) return firstPriority - secondPriority;
-          return new Date(second.created_at).getTime() - new Date(first.created_at).getTime();
-        }),
-    [scopedMarkers],
-  );
 
   const openOperationalReport = (report: MapReportMarker) => {
     setLayers((current) => ({ ...current, reports: true }));
@@ -636,20 +616,21 @@ export default function OfficialMapScreen() {
             ]}
           >
             <EscalatedReportsPanel
-              reports={escalatedReports}
+              reports={responseMarkers}
+              totalCount={responseQueue.counts.total}
               reportPresentation={reportPresentation}
-              hasMore={officialReports.hasMore}
-              loadingMore={officialReports.loadingMore}
-              onLoadMore={() => void officialReports.loadMore()}
-              loading={loading}
-              error={error}
+              hasMore={responseQueue.hasMore}
+              loadingMore={responseQueue.loadingMore}
+              onLoadMore={() => void responseQueue.loadMore()}
+              loading={responseQueue.loading || responseQueue.refreshing}
+              error={responseQueue.error}
               bottomInset={escalatedPanelBottomInset}
               collapsed={escalatedPanelCollapsed}
               onLocateReport={openOperationalReport}
               onReviewReport={(report) =>
                 router.push(`/official/${report.id}` as Href)
               }
-              onRetry={() => void reload()}
+              onRetry={() => void responseQueue.refresh()}
               onToggleCollapsed={() =>
                 settleEscalatedPanel(!escalatedPanelCollapsed)
               }
@@ -783,18 +764,19 @@ export default function OfficialMapScreen() {
               ]}
             >
               <EscalatedReportsPanel
-                reports={bdrrmoResponseReports}
+                reports={responseMarkers}
+                totalCount={responseQueue.counts.total}
                 reportPresentation={reportPresentation}
-              hasMore={officialReports.hasMore}
-              loadingMore={officialReports.loadingMore}
-              onLoadMore={() => void officialReports.loadMore()}
-                loading={loading}
-                error={error}
+                hasMore={responseQueue.hasMore}
+                loadingMore={responseQueue.loadingMore}
+                onLoadMore={() => void responseQueue.loadMore()}
+                loading={responseQueue.loading || responseQueue.refreshing}
+                error={responseQueue.error}
                 bottomInset={escalatedPanelBottomInset}
                 collapsed={escalatedPanelCollapsed}
                 onLocateReport={openOperationalReport}
                 onReviewReport={(report) => router.push(`/official/${report.id}` as Href)}
-                onRetry={() => void reload()}
+                onRetry={() => void responseQueue.refresh()}
                 onToggleCollapsed={() => settleEscalatedPanel(!escalatedPanelCollapsed)}
                 dragHandlePanHandlers={escalatedPanelPanResponder.panHandlers}
                 queueTitle="LOCAL RESPONSE QUEUE"

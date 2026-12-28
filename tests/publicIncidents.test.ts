@@ -4,18 +4,19 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as reportLifecycle from '../lib/reportLifecycle.ts';
-import { mapPublicPhotoUrlPairs } from '../lib/publicPhotoPairs.ts';
+import * as publicPhotoPairs from '../lib/publicPhotoPairs.ts';
 import { MAP_RESOURCE_TONES } from '../lib/mapResourceTones.ts';
 import type { MapReportMarker } from '../lib/reports.ts';
 import { colors, fonts, fontSizes, radius, spacing } from '../styles/theme.ts';
 
-function loadModule(path: string, dependencies: Record<string, unknown>): Record<string, unknown> {
+function loadModule(path: string, dependencies: Record<string, unknown>, globals = {}): Record<string, unknown> {
   const compiled = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   });
   const runtimeExports: Record<string, unknown> = {};
   runInNewContext(compiled.outputText, { exports: runtimeExports, module: { exports: runtimeExports },
     require(name: string) { assert.ok(name in dependencies, `Unexpected dependency ${name}`); return dependencies[name]; },
+    ...globals,
   });
   return runtimeExports;
 }
@@ -28,30 +29,38 @@ const publicRow = {
   linked_report_count: 2, public_photo_display_paths: ['approved/display.jpg'], public_photo_thumbnail_paths: ['approved/thumbnail.jpg'],
 };
 
-function loadPublicRuntime(options?: { row?: Record<string, unknown>; signingError?: string; rpcError?: boolean; notFound?: boolean; reports?: Record<string, unknown>[] }) {
+function loadPublicRuntime(options?: { row?: Record<string, unknown>; signingError?: string; rpcError?: boolean; notFound?: boolean;
+  posts?: { post_kind: string; post_data: unknown }[]; deniedPaths?: string[] }) {
   const signedPaths: string[] = [];
+  const signingCalls: { bucket: string; paths: string[] }[] = [];
   const requests: { name: string; parameters: Record<string, unknown> }[] = [];
-  const runtime = loadModule('../lib/publicIncidents.ts', {
-    './incidentTypes': { isIncidentType: (value: string) => ['fire','flood','other'].includes(value) },
-    './reportLifecycle': reportLifecycle,
-    './publicPhotoPairs': { mapPublicPhotoUrlPairs },
-    './reportPublication': { mapPublicResidentReportRecord: async (row: Record<string, unknown>) => row },
+  const dependencies = {
+    './incidentTypes': { isIncidentType: (value: string) => ['fire', 'flood', 'other'].includes(value) },
+    './publicPhotoPairs': publicPhotoPairs,
     './supabase': { supabase: { rpc: async (name: string, parameters: Record<string, unknown>) => {
       requests.push({ name, parameters });
       if (options?.rpcError) throw new Error('Offline');
       const row = options?.row ?? publicRow;
       return { data: name === 'list_public_community_posts'
-        ? (options?.reports ?? []).length ? options!.reports!.map((post_data) => ({ post_kind: 'report', post_data })) : [{ post_kind: 'incident', post_data: row }]
+        ? options?.posts ?? [{ post_kind: 'incident', post_data: row }]
         : options?.notFound ? null : {
         incident: row, updates: [{ occurred_at: '2026-11-05T08:00:00Z', entry_type: 'progress_update', public_text: 'Public update' }],
       }, error: null };
     } } },
-    './mediaUrlCache': { resolveSignedMediaUrls: async ({ storagePaths }: { storagePaths: string[] }) => {
-      signedPaths.push(...storagePaths);
-      return { urls: new Map(options?.signingError ? [] : storagePaths.map((path) => [path, `signed:${path}`])), error: options?.signingError ?? null };
+    './mediaUrlCache': { resolveSignedMediaUrls: async ({ bucket, storagePaths }: { bucket: string; storagePaths: string[] }) => {
+      const paths = [...new Set(storagePaths)];
+      signedPaths.push(...paths);
+      signingCalls.push({ bucket, paths });
+      const allowed = options?.signingError ? [] : paths.filter(path => !options?.deniedPaths?.includes(path));
+      return { urls: new Map(allowed.map(path => [path, `signed:${path}`])),
+        error: options?.signingError ?? (allowed.length < paths.length ? 'Some photos unavailable' : null) };
     } },
+  };
+  const runtime = loadModule('../lib/publicIncidents.ts', {
+    ...dependencies, './reportLifecycle': reportLifecycle,
+    './reportPublication': loadModule('../lib/reportPublication.ts', { ...dependencies, './edgeFunctionErrors': {} }),
   }) as unknown as typeof import('../lib/publicIncidents');
-  return { runtime, signedPaths, requests };
+  return { runtime, signedPaths, signingCalls, requests };
 }
 
 test('public community list uses the bounded combined projection and signs only approved legacy derivatives', async () => {
@@ -83,20 +92,11 @@ test('resident map eligibility requires a finite reporter-consented exact public
 
 test('individual public posts keep report IDs while engagement stays on their incident case', async () => {
   const individualReport = {
-    reportId: 'report-a', incidentCaseId: publicRow.incident_case_id,
-    publicTitle: 'Screened report title', publicDescription: 'Screened report text',
-    incidentType: 'other', publicTypeLabel: 'Other incident', barangayName: 'Public Local',
-    publicLocationMode: 'approximate_area', approximateArea: { latitude: 10.25, longitude: 123.8 },
-    exactLocation: null, reporterName: 'Resident A', reporterAvatarPath: null, reporterAvatarUrl: null,
-    createdAt: '2026-11-05T08:00:00Z', publicStatus: 'confirmed', confirmedAt: null,
-    latestPublicUpdateAt: null, latestPublicUpdate: null, publicSummary: null, publicCorrection: null,
-    engagement: { upvoteCount: 3, commentCount: 4, hasUpvoted: true },
-    publicPhotos: [
-      { identity: 'report-a-photo-display', displayUrl: 'signed:report-a-photo-display', thumbnailUrl: 'signed:report-a-photo-thumb' },
-    ],
-    photoError: null,
+    ...publicRow, report_id: 'report-a', public_title: 'Screened report title', public_description: 'Screened report text',
+    reporter_name: 'Resident A', created_at: '2026-11-05T08:00:00Z', support_count: 3, comment_count: 4, has_supported: true,
+    public_photo_display_paths: ['report-a-photo-display'], public_photo_thumbnail_paths: ['report-a-photo-thumb'],
   };
-  const { runtime } = loadPublicRuntime({ reports: [individualReport] });
+  const { runtime } = loadPublicRuntime({ posts: [{ post_kind: 'report', post_data: individualReport }] });
   const result = await runtime.fetchPublicIncidents();
   assert.equal(result.incidents.length, 1, 'the legacy case is omitted when a post represents it');
   assert.equal(result.incidents[0].reportId, 'report-a');
@@ -107,7 +107,113 @@ test('individual public posts keep report IDs while engagement stays on their in
   assert.deepEqual(result.incidents[0].publicPhotoIdentities, ['report-a-photo-display']);
   assert.deepEqual(result.incidents[0].publicPhotoDisplays, ['signed:report-a-photo-display']);
   assert.deepEqual(result.incidents[0].publicPhotoThumbnails, ['signed:report-a-photo-thumb']);
-  assert.deepEqual(result.incidents[0].engagement, { upvoteCount: 3, commentCount: 4, hasUpvoted: true });
+  assert.deepEqual({ ...result.incidents[0].engagement }, { upvoteCount: 3, commentCount: 4, hasUpvoted: true });
+});
+
+test('mixed public pages batch by bucket, preserve post order and keep signing failures on the affected row', async () => {
+  const posts = [
+    { post_kind: 'report', post_data: { ...publicRow, report_id: 'a', reporter_avatar_path: 'avatar', public_photo_display_paths: ['denied'] } },
+    { post_kind: 'incident', post_data: publicRow },
+    { post_kind: 'report', post_data: { ...publicRow, report_id: 'b', reporter_avatar_path: 'avatar', private_storage_path: 'original' } },
+  ];
+  const fixture = loadPublicRuntime({ posts, deniedPaths: ['denied'] });
+  const list = await fixture.runtime.fetchPublicIncidents();
+  const mapped = Array.from(list.incidents);
+  assert.deepEqual(mapped.map(post => post.reportId ?? post.incidentCaseId), ['a', publicRow.incident_case_id, 'b']);
+  assert.equal(mapped[0].photoError, 'Some photos unavailable');
+  assert.equal(mapped[1].photoError, null);
+  assert.equal(mapped[2].reporterAvatarUrl, 'signed:avatar');
+  assert.deepEqual(fixture.signingCalls, [
+    { bucket: 'report-media', paths: ['denied', 'approved/thumbnail.jpg', 'approved/display.jpg'] },
+    { bucket: 'profile-photos', paths: ['avatar'] },
+  ]);
+
+  const before = fixture.signingCalls.length;
+  const map = await fixture.runtime.fetchPublicIncidents({ includeMedia: false });
+  assert.deepEqual(Array.from(map.incidents, post => post.reportId ?? post.incidentCaseId), ['a', publicRow.incident_case_id, 'b']);
+  assert.equal(fixture.signingCalls.length, before);
+});
+
+test('malformed or unknown public posts fail before their paths are signed', async () => {
+  const fixture = loadPublicRuntime({ posts: [
+    { post_kind: 'incident', post_data: publicRow },
+    { post_kind: 'unknown', post_data: { ...publicRow, public_photo_display_paths: ['private-source'] } },
+  ] });
+  assert.ok((await fixture.runtime.fetchPublicIncidents()).error);
+  assert.equal(fixture.signingCalls.length, 0);
+});
+
+test('resident map choices batch unique IDs and deny missing, false and unrequested choices', async () => {
+  const batches: string[][] = [];
+  const controller = new AbortController();
+  const { fetchOwnMapLocationChoices } = loadModule('../lib/reportPublication.ts', {
+    './incidentTypes': {}, './publicPhotoPairs': publicPhotoPairs, './mediaUrlCache': {}, './edgeFunctionErrors': {},
+    './supabase': { supabase: { rpc(name: string, args: { p_report_ids: string[] }) {
+      assert.equal(name, 'list_own_report_map_location_choices');
+      batches.push(Array.from(args.p_report_ids));
+      return { abortSignal: async (signal: AbortSignal) => {
+        assert.equal(signal, controller.signal);
+        if (batches.length === 2) return { data: null, error: { message: 'Unavailable' } };
+        return { data: [
+          { report_id: args.p_report_ids[0], allow_exact_location: true },
+          { report_id: args.p_report_ids[1], allow_exact_location: false },
+          { report_id: 'unrequested', allow_exact_location: true },
+        ], error: null };
+      } };
+    } } },
+  }) as unknown as typeof import('../lib/reportPublication');
+  const reportIds = Array.from({ length: 201 }, (_, index) => `report-${index}`);
+  const result = await fetchOwnMapLocationChoices([...reportIds, reportIds[0]], controller.signal);
+  assert.deepEqual(batches.map(batch => batch.length), [100, 100, 1]);
+  assert.deepEqual(Array.from(result.allowedIds), ['report-0', 'report-200']);
+  assert.equal(result.failed, true);
+  controller.abort();
+  assert.equal((await fetchOwnMapLocationChoices(reportIds, controller.signal)).allowedIds.size, 0);
+  assert.equal(batches.length, 3);
+});
+
+test('public refresh coalesces polls, cancels stale pages on publication changes and stops off focus', async () => {
+  const requests: { signal: AbortSignal; complete: (result: { incidents: unknown[]; error: null }) => void }[] = [];
+  let onFocus!: () => () => void;
+  let onPublicationChange!: () => void;
+  let poll: (() => void) | undefined;
+  const runtime = loadModule('../hooks/usePublicIncidents.ts', {
+    react: {
+      useCallback: (callback: unknown) => callback,
+      useEffect: (effect: () => void) => effect(),
+      useRef: (current: unknown) => ({ current }),
+      useState: (initial: unknown) => [initial, () => {}],
+    },
+    'expo-router': { useFocusEffect: (callback: typeof onFocus) => { onFocus = callback; } },
+    '../lib/reportPublication': {
+      subscribeToReportPublicationChanges: (callback: typeof onPublicationChange) => { onPublicationChange = callback; return () => {}; },
+    },
+    '../lib/publicIncidents': {
+      mergePublicIncidentPosts: (_previous: unknown, incoming: unknown) => incoming,
+      fetchPublicIncidents: ({ signal }: { signal: AbortSignal }) => new Promise(resolve => requests.push({ signal, complete: resolve })),
+    },
+  }, {
+    AbortController,
+    setInterval: (callback: () => void) => { poll = callback; return 1; },
+    clearInterval: () => { poll = undefined; },
+  }) as unknown as typeof import('../hooks/usePublicIncidents');
+  const view = runtime.usePublicIncidents({ loadAll: true, includeMedia: false });
+  const blur = onFocus();
+  poll?.();
+  assert.equal(requests.length, 1, 'a poll does not duplicate a pending request');
+  onPublicationChange();
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests.length, 2);
+  requests[0].complete({ incidents: Array(100).fill({}), error: null });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2, 'invalidated first page does not start another page');
+  blur();
+  assert.equal(poll, undefined);
+  assert.equal(requests[1].signal.aborted, true);
+  onPublicationChange();
+  await view.reload();
+  assert.equal(requests.length, 2, 'no refresh while blurred');
+  requests[1].complete({ incidents: [], error: null });
 });
 
 test('public feed pagination keeps sibling report posts for the same incident distinct', async () => {
@@ -115,9 +221,10 @@ test('public feed pagination keeps sibling report posts for the same incident di
   const [baseReport] = (await runtime.fetchPublicIncidents()).incidents;
   const reportOne = { ...baseReport, incidentCaseId: 'shared-case', reportId: 'report-one', publicTitle: 'First version' };
   const reportTwo = { ...baseReport, incidentCaseId: 'shared-case', reportId: 'report-two', publicTitle: 'Sibling report' };
+  const separateIncident = { ...baseReport, incidentCaseId: 'report-two' };
   const refreshedReportOne = { ...reportOne, publicTitle: 'Updated first version' };
-  const merged = runtime.mergePublicIncidentPosts([reportOne, reportTwo], [refreshedReportOne]);
-  assert.equal(merged.length, 2);
+  const merged = runtime.mergePublicIncidentPosts([reportOne, reportTwo, separateIncident], [refreshedReportOne]);
+  assert.equal(merged.length, 3);
   assert.equal(merged.find((post) => post.reportId === 'report-one')?.publicTitle, 'Updated first version');
   assert.equal(merged.find((post) => post.reportId === 'report-two')?.publicTitle, 'Sibling report');
 });

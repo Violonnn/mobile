@@ -22,6 +22,7 @@ import { colors } from '../../styles/theme';
 
 type Props = {
   reports: MapReportMarker[];
+  totalCount?: number;
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
@@ -52,6 +53,7 @@ type Props = {
 
 export default function EscalatedReportsPanel({
   reports,
+  totalCount = reports.length,
   hasMore = false,
   loadingMore = false,
   onLoadMore,
@@ -75,6 +77,7 @@ export default function EscalatedReportsPanel({
   summaryColor = colors.escalated,
   localResponseQueue = false,
 }: Props) {
+  const countKnown = !(reports.length === 0 && (loading || error));
   return (
     <View style={styles.panel}>
       <View style={styles.dragHandleArea} {...dragHandlePanHandlers}>
@@ -103,7 +106,7 @@ export default function EscalatedReportsPanel({
             </Text>
           </View>
           <View style={styles.countPill}>
-            <Text style={styles.countText}>{reports.length}</Text>
+            <Text style={styles.countText} accessibilityLabel={countKnown ? undefined : 'Queue count unavailable'}>{countKnown ? totalCount : '—'}</Text>
           </View>
         </View>
       </View>
@@ -128,7 +131,7 @@ export default function EscalatedReportsPanel({
               <Text style={styles.retryText}>Try again</Text>
             </TouchableOpacity>
           </View>
-        ) : reports.length === 0 ? (
+        ) : reports.length === 0 && totalCount === 0 ? (
           <View style={styles.stateBlock}>
             <View style={styles.emptyIcon}>
               <Ionicons name="checkmark-circle-outline" size={27} color={colors.primary} />
@@ -244,12 +247,17 @@ export default function EscalatedReportsPanel({
               <View style={styles.summaryCopy}>
           <View style={[styles.summaryDot, { backgroundColor: summaryColor }]} />
                 <Text style={styles.summaryText}>
-                  {summaryText(reports.length)}
+                  {summaryText(totalCount)}
                 </Text>
               </View>
             </View>
           </>
         )}
+        {error && reports.length > 0 ? (
+          <TouchableOpacity style={styles.retryButton} onPress={onRetry} accessibilityRole="button">
+            <Text style={styles.retryText}>Could not refresh this queue. Try again.</Text>
+          </TouchableOpacity>
+        ) : null}
         {hasMore && onLoadMore && <TouchableOpacity onPress={onLoadMore} disabled={loadingMore} accessibilityRole="button"><Text style={styles.stateText}>{loadingMore ? 'Loading more reports...' : 'Load more reports'}</Text></TouchableOpacity>}
       </ScrollView>
     </View>

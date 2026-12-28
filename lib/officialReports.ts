@@ -23,7 +23,7 @@ import { deriveLifecycle, hasCurrentResponseAction, type LifecycleFacts, type Li
 import { allowedIncidentActions, callReportFlowRpc, fetchIncidentCaseDetail, validateFlowText, type IncidentAction, type IncidentCaseDetail } from './incidentCases';
 
 export type ReviewDecision = 'verify' | 'link' | 'needs_assessment' | 'could_not_confirm' | 'reject';
-export type OfficialWorkflowQueue = 'all' | 'needs_review' | 'under_review' | 'mine' | 'being_assessed' | 'awaiting_mdrrmo' | 'jurisdiction_check' | 'incoming_requests' | 'municipal_active' | 'legacy_escalations' | 'municipal_review' | 'municipal_lead' | 'mayor_requests';
+export type OfficialWorkflowQueue = 'all' | 'needs_review' | 'under_review' | 'mine' | 'being_assessed' | 'awaiting_mdrrmo' | 'jurisdiction_check' | 'incoming_requests' | 'municipal_active' | 'legacy_escalations' | 'municipal_review' | 'municipal_lead' | 'mayor_requests' | 'map_municipal_requests' | 'map_barangay_response';
 export type ReviewAction = 'claim' | 'take_over' | 'release' | ReviewDecision;
 export type RejectReasonCode = 'test_or_spam' | 'not_an_emergency_incident' | 'outside_approved_type' | 'abusive_content' | 'insufficient_location' | 'other';
 export type ResponseEventType = 'reporter_call' | 'hotline_contacted' | 'assistance_requested' | 'dispatch_confirmed' | 'responders_on_site' | 'assistance_given' | 'work_done' | 'external_info' | 'internal_note';
@@ -609,6 +609,7 @@ export async function fetchOfficialReportQueue(
   reports: OfficialReportQueueItem[];
   counts: OfficialStatusCounts;
   error: string | null;
+  nextOffset?: number;
 }> {
   const kind = officialKindFromScope(scope);
   const limit = Math.max(1, Math.min(options?.limit ?? 20, 50));
@@ -619,8 +620,11 @@ export async function fetchOfficialReportQueue(
     : { data: null, error: null };
   if (queueIdsResult.error) return { reports: [], counts: emptyCounts(), error: queueIdsResult.error.message };
   const workflowPage = queueIdsResult.data as { ids: string[]; counts: OfficialStatusCounts } | null;
+  if (queue !== 'all' && !Array.isArray(workflowPage?.ids)) {
+    return { reports: [], counts: emptyCounts(), error: 'Could not load this report queue. Try again.' };
+  }
   const queueIds = workflowPage?.ids ?? null;
-  if (queueIds && queueIds.length === 0) return { reports: [], counts: workflowPage?.counts ?? emptyCounts(), error: null };
+  if (queueIds && queueIds.length === 0) return { reports: [], counts: workflowPage?.counts ?? emptyCounts(), error: null, nextOffset: offset };
 
   if (kind === 'BDRRMO' && !scope.barangay_id) {
     return {
@@ -654,7 +658,10 @@ export async function fetchOfficialReportQueue(
     return { reports: [], counts: emptyCounts(), error: error.message };
   }
 
-  const reportRows = (data ?? []) as unknown as Record<string, unknown>[];
+  const rows = (data ?? []) as unknown as Record<string, unknown>[];
+  const rowsById = new Map(rows.map(row => [String(row.id), row]));
+  // The ordered workflow page owns priority even when details are read separately.
+  const reportRows = queueIds ? queueIds.map(id => rowsById.get(id)).filter(row => row !== undefined) : rows;
   const reportIds = reportRows.map((row) => String(row.id));
   const lifecycleResult = await fetchQueueLifecycleFacts(reportRows, kind !== 'Mayor');
   if (lifecycleResult.error) return { reports: [], counts: emptyCounts(), error: lifecycleResult.error };
@@ -739,6 +746,7 @@ export async function fetchOfficialReportQueue(
     reports,
     counts: workflowPage?.counts ?? (statusResult.error ? countStatuses(reports) : countStatuses(allStatusRows)),
     error: statusResult.error?.message ?? activityResult.error ?? null,
+    nextOffset: offset + (queueIds?.length ?? reports.length),
   };
 }
 

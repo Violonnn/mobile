@@ -29,12 +29,14 @@ insert into public.app_profiles(id, role, first_name, last_name, barangay_id, st
   (pg_temp.workflow_id(1, 6), 'officer', 'Workflow', 'Suspended', pg_temp.workflow_id(2, 1), 'suspended'),
   (pg_temp.workflow_id(1, 7), 'officer', 'Workflow', 'Colleague', pg_temp.workflow_id(2, 1), 'active'),
   (pg_temp.workflow_id(1, 8), 'resident', 'Workflow', 'Other Resident', pg_temp.workflow_id(2, 1), 'active');
-insert into public.reports(id, reporter_id, title, description, barangay_id, location, jurisdiction_status)
+insert into public.reports(id, reporter_id, title, description, barangay_id, location, jurisdiction_status, created_at)
 select pg_temp.workflow_id(3, item), pg_temp.workflow_id(1, 1), '', 'Workflow report ' || item,
   case when item = 31 then pg_temp.workflow_id(2, 2) when item = 32 then pg_temp.workflow_id(2, 3) else pg_temp.workflow_id(2, 1) end,
   extensions.st_setsrid(extensions.st_makepoint(123.8, 10.25), 4326)::extensions.geography,
-  case when item = 33 then 'needs_check' else 'in_coverage' end::public.report_jurisdiction_status
+  case when item = 33 then 'needs_check' else 'in_coverage' end::public.report_jurisdiction_status,
+  case when item = 1 then now() - interval '1 day' else now() end
 from generate_series(1, 33) item;
+update public.report_publication_preferences set allow_exact_location = true where report_id = pg_temp.workflow_id(3, 1);
 insert into public.report_media(report_id, type, storage_path, position)
 select pg_temp.workflow_id(3, item), 'photo', 'workflow/' || item || '/original.jpg', 0 from generate_series(1, 33) item;
 insert into public.report_media(report_id, type, storage_path, duration_seconds, position)
@@ -45,6 +47,16 @@ set constraints all deferred;
 set local role authenticated;
 select pg_temp.workflow_actor(1);
 select throws_ok($$select public.list_official_workflow_report_ids('all')$$, '42501', null, 'residents cannot list official queue ids');
+select results_eq(
+  $$select report_id, allow_exact_location from public.list_own_report_map_location_choices(array[
+    pg_temp.workflow_id(3, 1), pg_temp.workflow_id(3, 2), pg_temp.workflow_id(3, 1), pg_temp.workflow_id(3, 999)]) order by report_id$$,
+  $$values (pg_temp.workflow_id(3, 1), true), (pg_temp.workflow_id(3, 2), false)$$,
+  'owner batch exposes only matching choices and does not duplicate results');
+select throws_ok($$select public.list_own_report_map_location_choices(array_fill(pg_temp.workflow_id(3, 1), array[101]))$$,
+  '22023', null, 'owner location batch is bounded on the server');
+select pg_temp.workflow_actor(8);
+select is_empty($$select * from public.list_own_report_map_location_choices(array[pg_temp.workflow_id(3, 1)])$$,
+  'a second resident cannot read another resident location choice');
 select throws_ok($$select public.get_report_intake_routing(10.25, 123.8)$$, '42501', null, 'routing helper is service-only');
 select pg_temp.workflow_actor(5);
 select throws_ok($$select public.list_official_workflow_report_ids('all')$$, '42501', null, 'Mayor cannot list raw operational queues');
@@ -52,6 +64,12 @@ select pg_temp.workflow_actor(6);
 select throws_ok($$select public.list_official_workflow_report_ids('all')$$, '42501', null, 'suspended official cannot list queues');
 select pg_temp.workflow_actor(2);
 select throws_ok($$select public.list_official_workflow_report_ids('invalid')$$, '22023', null, 'unknown queue rejected');
+select is((public.list_official_workflow_report_ids('map_barangay_response', 20, 0)->'counts'->>'total')::integer, 31,
+  'barangay map counts only open reports in its own barangay');
+select is(public.list_official_workflow_report_ids('map_barangay_response', 20, 0)->'ids'->>0,
+  pg_temp.workflow_id(3, 2)::text, 'barangay map page breaks equal timestamps by report ID');
+select ok((public.list_official_workflow_report_ids('map_barangay_response', 20, 20)->'ids') ? pg_temp.workflow_id(3, 1)::text,
+  'barangay map reaches an older open report on the next page');
 select is((public.list_official_workflow_report_ids('needs_review')->'counts'->>'total')::integer, 30, 'queue counts all matching reports before pagination');
 select is(jsonb_array_length(public.list_official_workflow_report_ids('needs_review', 20, 0)->'ids'), 20, 'first page has twenty reports');
 select is(jsonb_array_length(public.list_official_workflow_report_ids('needs_review', 20, 20)->'ids'), 10, 'second page reaches older matching reports');
@@ -71,11 +89,23 @@ select is((select count(*) from public.reports where id = pg_temp.workflow_id(3,
 select is((public.list_official_workflow_report_ids('awaiting_mdrrmo')->'counts'->>'total')::integer, 1, 'pending transfer enters awaiting queue');
 select pg_temp.workflow_actor(3);
 select is((select count(*) from public.reports where id = pg_temp.workflow_id(3, 1)), 0::bigint, 'unrelated barangay cannot read transferred report');
+select is((public.list_official_workflow_report_ids('map_barangay_response')->'counts'->>'total')::integer, 1,
+  'unrelated barangay map does not inherit local response reports');
+select is(jsonb_array_length(public.list_official_workflow_report_ids('map_municipal_requests')->'ids'), 0,
+  'barangay officer cannot list the municipal map queue');
 select pg_temp.workflow_actor(4);
 select is((public.list_official_workflow_report_ids('incoming_requests')->'counts'->>'total')::integer, 1, 'MDRRMO sees incoming request');
+select ok(not ((public.list_official_workflow_report_ids('all', 20, 0)->'ids') ? pg_temp.workflow_id(3, 1)::text),
+  'the old request is beyond the general map page');
+select is(public.list_official_workflow_report_ids('map_municipal_requests', 20, 0)->'ids'->>0,
+  pg_temp.workflow_id(3, 1)::text, 'municipal map finds the pending transfer before applying its limit');
+select is_empty($$select * from public.list_own_report_map_location_choices(array[pg_temp.workflow_id(3, 1)])$$,
+  'a municipal officer cannot read a resident location preference');
 select is((public.list_official_workflow_report_ids('municipal_active')->'counts'->>'total')::integer, 0, 'pending transfer is not active response');
 select is((public.list_official_workflow_report_ids('jurisdiction_check')->'counts'->>'total')::integer, 1, 'MDRRMO sees jurisdiction queue');
 select public.respond_support_request(pg_temp.workflow_request(1), 'accept');
+select is((public.list_official_workflow_report_ids('map_municipal_requests')->'counts'->>'total')::integer, 0,
+  'municipal map removes an accepted request from the pending queue');
 select is((public.list_official_workflow_report_ids('municipal_review')->'counts'->>'total')::integer, 1, 'accepted provisional transfer needs a finding');
 select is((public.list_official_workflow_report_ids('municipal_active')->'counts'->>'total')::integer, 1, 'accepted provisional transfer enters active response before finding');
 select pg_temp.workflow_actor(2);

@@ -115,7 +115,7 @@ export default function HomeScreen() {
     error: reportsError,
     reload: reloadReports,
     patchEngagement,
-  } = usePublicIncidents({ loadAll: true });
+  } = usePublicIncidents({ loadAll: true, includeMedia: false });
 
   const loadCurrentLocation = useCallback(async (force = false) => {
     const locationIsFresh = Date.now() - locationLoadedAtRef.current < 5 * 60_000;

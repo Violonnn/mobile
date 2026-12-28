@@ -4,6 +4,11 @@ export type PublicPhotoUrlPair = {
   thumbnailUrl: string | null;
 };
 
+export function publicPhotoPaths(row: Record<string, unknown>): string[] {
+  return [row.public_photo_display_paths, row.public_photo_thumbnail_paths].flatMap(paths =>
+    Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string' && path.length > 0) : []);
+}
+
 /** Keep a display and thumbnail with their photo even when one signing call fails. */
 export function mapPublicPhotoUrlPairs(
   displayPathValue: unknown,

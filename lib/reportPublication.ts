@@ -1,7 +1,7 @@
 import { isIncidentType, type IncidentType } from './incidentTypes';
 import { clearSignedMediaUrlCache, resolveSignedMediaUrls } from './mediaUrlCache';
 import { supabase } from './supabase';
-import { mapPublicPhotoUrlPairs, type PublicPhotoUrlPair } from './publicPhotoPairs';
+import { mapPublicPhotoUrlPairs, publicPhotoPaths, type PublicPhotoUrlPair } from './publicPhotoPairs';
 import { readEdgeFunctionErrorMessage } from './edgeFunctionErrors';
 
 export type ReportPublicationPreferences = {
@@ -158,17 +158,22 @@ function mapPreferences(row: Record<string, unknown>): ReportPublicationPreferen
   };
 }
 
-async function mapPublicReportRows(rows: Record<string, unknown>[]): Promise<PublicResidentReport[]> {
-  const photoPaths = rows.flatMap((row) => [
-    ...(Array.isArray(row.public_photo_display_paths) ? row.public_photo_display_paths : []),
-    ...(Array.isArray(row.public_photo_thumbnail_paths) ? row.public_photo_thumbnail_paths : []),
-  ]).filter((path): path is string => typeof path === 'string');
+export function resolvePublicPhotoRows(rows: Record<string, unknown>[]) {
+  const storagePaths = rows.flatMap(publicPhotoPaths);
+  return storagePaths.length ? resolveSignedMediaUrls({
+    bucket: 'report-media', storagePaths, variant: 'public-photo',
+  }) : Promise.resolve({ urls: new Map<string, string>(), error: null });
+}
+
+export async function mapPublicReportRows(rows: Record<string, unknown>[], options?: {
+  includeMedia?: boolean;
+  photos?: Promise<Awaited<ReturnType<typeof resolvePublicPhotoRows>>>;
+}): Promise<PublicResidentReport[]> {
+  if (options?.includeMedia === false) return rows.map(mapPublicReport);
   const avatarPaths = rows.map((row) => nullableText(row.reporter_avatar_path))
     .filter((path): path is string => Boolean(path));
   const [signedPhotos, signedAvatars] = await Promise.all([
-    photoPaths.length ? resolveSignedMediaUrls({
-      bucket: 'report-media', storagePaths: [...new Set(photoPaths)], variant: 'public-photo',
-    }) : Promise.resolve({ urls: new Map<string, string>(), error: null }),
+    options?.photos ?? resolvePublicPhotoRows(rows),
     avatarPaths.length ? resolveSignedMediaUrls({
       bucket: 'profile-photos', storagePaths: [...new Set(avatarPaths)], variant: 'thumbnail',
     }) : Promise.resolve({ urls: new Map<string, string>(), error: null }),
@@ -181,17 +186,12 @@ async function mapPublicReportRows(rows: Record<string, unknown>[]): Promise<Pub
       row.public_photo_thumbnail_paths,
       signedPhotos.urls,
     );
-    report.photoError = signedPhotos.error;
+    report.photoError = publicPhotoPaths(row).some(path => !signedPhotos.urls.has(path)) ? signedPhotos.error : null;
     report.reporterAvatarUrl = report.reporterAvatarPath
       ? signedAvatars.urls.get(report.reporterAvatarPath) ?? null
       : null;
     return report;
   });
-}
-
-export async function mapPublicResidentReportRecord(row: Record<string, unknown>): Promise<PublicResidentReport> {
-  const [report] = await mapPublicReportRows([row]);
-  return report;
 }
 
 export async function getReportPublicationPreferences(reportId: string): Promise<{
@@ -206,6 +206,34 @@ export async function getReportPublicationPreferences(reportId: string): Promise
   } catch {
     return { preferences: null, error: 'Could not load your sharing choices. Try again.' };
   }
+}
+
+export async function fetchOwnMapLocationChoices(reportIds: string[], signal: AbortSignal): Promise<{
+  allowedIds: Set<string>;
+  failed: boolean;
+}> {
+  const uniqueIds = [...new Set(reportIds)];
+  const allowedIds = new Set<string>();
+  const batchSize = 100;
+  let failed = false;
+  for (let offset = 0; offset < uniqueIds.length && !signal.aborted; offset += batchSize) {
+    const batch = uniqueIds.slice(offset, offset + batchSize);
+    try {
+      const { data, error } = await supabase.rpc('list_own_report_map_location_choices', { p_report_ids: batch }).abortSignal(signal);
+      if (signal.aborted) break;
+      if (error || !Array.isArray(data)) {
+        failed = true;
+        continue;
+      }
+      const requestedIds = new Set(batch);
+      for (const row of data) {
+        if (requestedIds.has(row.report_id) && row.allow_exact_location === true) allowedIds.add(row.report_id);
+      }
+    } catch {
+      failed = true;
+    }
+  }
+  return signal.aborted ? { allowedIds: new Set(), failed: true } : { allowedIds, failed };
 }
 
 export async function setReportPublicationPreferences(reportId: string, input: Pick<ReportPublicationPreferences,
