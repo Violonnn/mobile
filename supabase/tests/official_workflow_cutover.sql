@@ -191,5 +191,70 @@ set local role service_role;
 select throws_ok($$select public.update_official_report_fields(pg_temp.workflow_id(1, 2), pg_temp.workflow_id(3, 50), '',
   'Forbidden author edit', 10.25, 123.8, null, pg_temp.workflow_id(2, 1))$$, '42501', null, 'legacy author-edit overload also respects accepted municipal lead');
 
+-- A full general page can contain only newer, closed reports. The 21 older
+-- matches share a timestamp, including the pair on the page boundary.
+reset role;
+insert into auth.users(id, aud, role, email, raw_app_meta_data, raw_user_meta_data)
+values (pg_temp.workflow_id(1, 9), 'authenticated', 'authenticated', 'workflow-map-officer@example.test',
+  '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb);
+insert into public.barangays(id, name) values (pg_temp.workflow_id(2, 4), 'Workflow Map Paging');
+insert into public.app_profiles(id, role, first_name, last_name, barangay_id, status)
+values (pg_temp.workflow_id(1, 9), 'officer', 'Workflow', 'Map Officer', pg_temp.workflow_id(2, 4), 'active');
+insert into public.reports(id, reporter_id, title, description, barangay_id, location, jurisdiction_status, created_at)
+select pg_temp.workflow_id(3, item), pg_temp.workflow_id(1, 1), '', 'Map paging report ' || item, pg_temp.workflow_id(2, 4),
+  extensions.st_setsrid(extensions.st_makepoint(123.8, 10.25), 4326)::extensions.geography, 'in_coverage',
+  case when item <= 120 then now() - interval '2 days' else now() end
+from generate_series(100, 142) item;
+insert into public.report_media(report_id, type, storage_path, position)
+select pg_temp.workflow_id(3, item), 'photo', 'workflow/map/' || item || '/original.jpg', 0 from generate_series(100, 142) item;
+set constraints all immediate;
+set constraints all deferred;
+
+set local role authenticated;
+select pg_temp.workflow_actor(9);
+do $$
+begin
+  for item in 100..142 loop
+    perform public.claim_report_review(pg_temp.workflow_id(3, item));
+    if item <= 120 then
+      perform public.review_report(pg_temp.workflow_id(3, item), 'needs_assessment');
+      perform public.request_municipal_support(pg_temp.workflow_case(item), 'transfer', 'Map paging fixture');
+    else
+      perform public.review_report(pg_temp.workflow_id(3, item), 'reject', 'test_or_spam');
+    end if;
+  end loop;
+end;
+$$;
+
+select results_eq($$
+  select actor, lane,
+    (public.list_official_workflow_report_ids(lane, 20, 0)->'counts'->>'total')::integer,
+    public.list_official_workflow_report_ids(lane, 20, 0)->'ids',
+    public.list_official_workflow_report_ids(lane, 20, 20)->'ids',
+    public.list_official_workflow_report_ids(lane, 20, 40)->'ids'
+  from (values (9, 'map_barangay_response')) queue(actor, lane)
+$$, $$
+  select 9, 'map_barangay_response'::text, 21,
+    (select jsonb_agg(pg_temp.workflow_id(3, item) order by item) from generate_series(100, 119) item),
+    jsonb_build_array(pg_temp.workflow_id(3, 120)), '[]'::jsonb
+$$, 'BDRRMO filters closed and foreign rows before stable pagination across tied matches');
+select is(jsonb_array_length(public.list_official_workflow_report_ids('all', 50, 0)->'ids'), 43,
+  'BDRRMO general markers keep both open and closed reports');
+select ok(not ((public.list_official_workflow_report_ids('all', 20, 0)->'ids') ? pg_temp.workflow_id(3, 100)::text),
+  'BDRRMO older response is absent from the first general map page');
+
+select pg_temp.workflow_actor(4);
+select is((public.list_official_workflow_report_ids('map_municipal_requests', 20, 20)->'counts'->>'total')::integer, 21,
+  'MDRRMO count covers both pages and excludes accepted or unrelated reports');
+select is(public.list_official_workflow_report_ids('map_municipal_requests', 20, 0)->'ids',
+  (select jsonb_agg(pg_temp.workflow_id(3, item) order by item) from generate_series(100, 119) item),
+  'MDRRMO first page orders tied requests by ID');
+select is(public.list_official_workflow_report_ids('map_municipal_requests', 20, 20)->'ids',
+  jsonb_build_array(pg_temp.workflow_id(3, 120)), 'MDRRMO tied request on page two appears exactly once');
+select is(public.list_official_workflow_report_ids('map_municipal_requests', 20, 40)->'ids',
+  '[]'::jsonb, 'MDRRMO page after the final match is empty');
+select ok(not ((public.list_official_workflow_report_ids('all', 20, 0)->'ids') ? pg_temp.workflow_id(3, 100)::text),
+  'MDRRMO older request is absent from the first general map page');
+
 select * from finish();
 rollback;

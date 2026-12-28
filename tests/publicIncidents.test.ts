@@ -216,6 +216,52 @@ test('public refresh coalesces polls, cancels stale pages on publication changes
   requests[1].complete({ incidents: [], error: null });
 });
 
+test('full public map loading keeps eligible markers on later pages and removes a withdrawn marker after refresh', async () => {
+  const { runtime: publicRuntime } = loadPublicRuntime();
+  const [fixture] = (await publicRuntime.fetchPublicIncidents()).incidents;
+  const rows = Array.from({ length: 201 }, (_, index) => ({
+    ...fixture, reportId: `report-${index}`, publicLocationMode: 'exact_shared' as const,
+    exactLocation: { latitude: 10.25, longitude: 123.8, reason: '' },
+  }));
+  const reads: number[] = [];
+  let displayed: typeof rows = [];
+  let stateIndex = 0;
+  let focus!: () => () => void;
+  let publicationChanged!: () => void;
+  const runtime = loadModule('../hooks/usePublicIncidents.ts', {
+    react: {
+      useCallback: (callback: unknown) => callback,
+      useEffect: (effect: () => void) => effect(),
+      useRef: (current: unknown) => ({ current }),
+      useState: (initial: unknown) => [initial, stateIndex++ === 0 ? (next: typeof rows) => { displayed = next; } : () => {}],
+    },
+    'expo-router': { useFocusEffect: (callback: typeof focus) => { focus = callback; } },
+    '../lib/reportPublication': {
+      subscribeToReportPublicationChanges: (callback: typeof publicationChanged) => { publicationChanged = callback; return () => {}; },
+    },
+    '../lib/publicIncidents': {
+      mergePublicIncidentPosts: publicRuntime.mergePublicIncidentPosts,
+      fetchPublicIncidents: async ({ offset, limit, includeMedia }: { offset: number; limit: number; includeMedia: boolean }) => {
+        assert.equal(includeMedia, false);
+        reads.push(offset);
+        return { incidents: rows.slice(offset, offset + limit), error: null };
+      },
+    },
+  }, { AbortController, setInterval: () => 1, clearInterval: () => {} }) as unknown as typeof import('../hooks/usePublicIncidents');
+  runtime.usePublicIncidents({ loadAll: true, includeMedia: false });
+  const blur = focus();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [0, 100, 200]);
+  const markerIds = () => Array.from(displayed).filter(publicRuntime.publicIncidentHasMapLocation).map(post => post.reportId);
+  assert.deepEqual(markerIds(), rows.map(post => post.reportId));
+  rows.pop();
+  publicationChanged();
+  assert.equal(displayed.length, 0, 'published content is cleared while its current access is checked');
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(markerIds(), rows.map(post => post.reportId));
+  blur();
+});
+
 test('public feed pagination keeps sibling report posts for the same incident distinct', async () => {
   const { runtime } = loadPublicRuntime();
   const [baseReport] = (await runtime.fetchPublicIncidents()).incidents;
