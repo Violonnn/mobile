@@ -1,6 +1,7 @@
 import SavedEvidence from '../report/SavedEvidence';
 import React, { useCallback } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   View,
@@ -15,6 +16,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import Animated, {
   FadeOutLeft,
+  LayoutAnimationConfig,
   SlideInRight,
 } from 'react-native-reanimated';
 import {
@@ -35,6 +37,7 @@ type Props = {
   ownerId: string;
   visible: boolean;
   accessAllowed?: boolean;
+  accessChecking?: boolean;
   draftOnly?: boolean;
   onClose: () => void;
   onSubmitted?: (reportId: string) => void;
@@ -54,7 +57,7 @@ const STEP_NUMBERS: Record<Exclude<ReportStep, 'success'>, number> = {
   review: 4,
 };
 
-export default function ReportModal({ ownerId, visible, draftOnly = false, accessAllowed = true, onClose, onSubmitted }: Props) {
+export default function ReportModal({ ownerId, visible, draftOnly = false, accessAllowed = true, accessChecking = false, onClose, onSubmitted }: Props) {
   const flow = useReportFlow(visible, ownerId, draftOnly);
   const { height, fontScale } = useWindowDimensions();
   const destinationBarangayName = flow.barangays.find(
@@ -105,7 +108,7 @@ export default function ReportModal({ ownerId, visible, draftOnly = false, acces
   }, [flow]);
 
   const canDismissDeliveredReport =
-    flow.step === 'success' && (flow.syncStatus === 'synced' || flow.outsideCoverage);
+    accessAllowed && flow.step === 'success' && (flow.syncStatus === 'synced' || flow.outsideCoverage);
   const stepContainsMap = flow.step === 'location' || flow.step === 'review';
 
   // Capture the queued id so "Done" can navigate to the map afterwards.
@@ -115,20 +118,14 @@ export default function ReportModal({ ownerId, visible, draftOnly = false, acces
     }
   }, [flow.step, flow.queuedReportId]);
 
-  if (!visible || !accessAllowed) {
+  if (!visible || (!accessAllowed && !accessChecking)) {
     return null;
   }
 
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      presentationStyle="overFullScreen"
-      animationType="fade"
-      onRequestClose={canDismissDeliveredReport ? handleDone : () => {}}
-      statusBarTranslucent
-    >
-      <View style={styles.overlay}>
+  const content = accessAllowed ? (
+    // Report content must disappear immediately when access is rechecked.
+    <LayoutAnimationConfig skipExiting>
+      <View style={styles.overlay} collapsable={false}>
         {canDismissDeliveredReport ? (
           <Pressable
             style={styles.overlayDismissArea}
@@ -344,6 +341,25 @@ export default function ReportModal({ ownerId, visible, draftOnly = false, acces
           </View>
         </KeyboardAvoidingView>
       </View>
+    </LayoutAnimationConfig>
+  ) : (
+    <View style={styles.overlay}>
+      <ActivityIndicator accessible accessibilityLabel="Checking report access" color={reportColors.white} />
+    </View>
+  );
+
+  // Keep the native presentation through a foreground recheck. Dismissal and
+  // immediate re-presentation can overlap while returning from Control Center.
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      presentationStyle="overFullScreen"
+      animationType="fade"
+      onRequestClose={canDismissDeliveredReport ? handleDone : () => {}}
+      statusBarTranslucent
+    >
+      {content}
     </Modal>
   );
 }

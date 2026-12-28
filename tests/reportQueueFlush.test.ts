@@ -920,6 +920,9 @@ function mountFixture(path: string, dependencies: Record<string, unknown>, state
       if (!(index in state)) state[index] = { current: value };
       return state[index];
     },
+    useCallback(callback: unknown) {
+      return callback;
+    },
     useEffect(effect: () => void | (() => void), dependencies?: readonly unknown[]) {
       const index = cursor++;
       if (!stateful) return;
@@ -996,6 +999,53 @@ test('offline delivery lets the resident leave a queued report safely', () => {
   press(button);
   assert.equal(continued, true);
   assert.equal(findNodes(tree, node => node.props.accessibilityLabel === 'Retry sending report').length, 0);
+});
+
+test('report access recheck keeps the native modal presented and removes private delivery content', () => {
+  const address = { label: 'Synthetic private address' };
+  const modal = mountFixture('../components/ui/ReportModal.tsx', {
+    'react-native': { Modal: 'Modal', View: 'View', Text: 'Text', Pressable: 'Pressable',
+      KeyboardAvoidingView: 'KeyboardAvoidingView', ScrollView: 'ScrollView', ActivityIndicator: 'Indicator',
+      Platform: { OS: 'ios' }, useWindowDimensions: () => ({ height: 800, fontScale: 1 }) },
+    '@expo/vector-icons': { Ionicons: 'Icon' },
+    'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' },
+      LayoutAnimationConfig: 'LayoutAnimationConfig', SlideInRight: { duration() {} }, FadeOutLeft: { duration() {} } },
+    '../../styles/screens/report.styles': { reportStyles: {}, reportColors: {} },
+    '../../hooks/useReportFlow': { useReportFlow: () => ({
+      step: 'success', queuedReportId: 'pending-report', syncStatus: 'syncing', address, barangays: [],
+    }) },
+    '../report/SavedEvidence': 'SavedEvidence', '../report/ReportProgress': 'ReportProgress',
+    '../report/LocationStep': 'LocationStep', '../report/DetailsStep': 'DetailsStep',
+    '../report/AttachmentsStep': 'AttachmentsStep', '../report/SuccessStep': 'SuccessStep',
+    '../report/ReviewStep': 'ReviewStep', '../report/ReportBarangayPicker': 'ReportBarangayPicker',
+    '../report/OutsideCoverageNotice': 'OutsideCoverageNotice',
+  });
+  let closed = false;
+  const props = { ownerId: 'resident-a', visible: true, onClose: () => { closed = true; } };
+  const online = modal.render(props);
+  const [sending] = findNodes(online, node => node.type === 'SuccessStep');
+  assert.equal(sending.props.address, address);
+  assert.equal(online.props.visible, true);
+
+  for (let check = 0; check < 2; check++) {
+    const checking = modal.render({ ...props, accessAllowed: false, accessChecking: true });
+    assert.equal(checking?.type, online.type, 'the native modal host survives the foreground check');
+    assert.equal(checking.props.visible, true);
+    assert.deepEqual(findNodes(checking, node => node.type === 'SuccessStep' || node.type === 'ReportBarangayPicker'), []);
+    assert.equal(findNodes(checking, node => node.props.accessibilityLabel === 'Checking report access').length, 1);
+
+    const offline = modal.render({ ...props, draftOnly: true });
+    const [waiting] = findNodes(offline, node => node.type === 'SuccessStep');
+    assert.equal(offline.type, online.type);
+    assert.equal(offline.props.visible, true);
+    assert.equal(waiting.props.address, address);
+    assert.equal(waiting.props.syncStatus, 'syncing');
+    assert.equal(waiting.props.offline, true);
+    if (check === 1) (waiting.props.onDone as () => void)();
+  }
+  assert.equal(closed, true);
+  assert.equal(modal.render({ ...props, accessAllowed: false }), null);
+  modal.unmount();
 });
 
 for (const reopened of [false, true]) {

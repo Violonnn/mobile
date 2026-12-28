@@ -173,6 +173,7 @@ export default function MainLayout() {
           visible
           draftOnly={access.status === 'draft'}
           accessAllowed={sessionOwnerId === reportOwner || (access.status === 'draft' && access.ownerId === reportOwner)}
+          accessChecking={access.status === 'checking'}
           onClose={() => setReportOwner((current) => current === reportOwner ? null : current)}
           onSubmitted={() => router.navigate('/(main)/map')}
         />
