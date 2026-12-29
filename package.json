@@ -8,7 +8,6 @@
     "postinstall": "npm run doctor",
     "prestart": "npm run doctor",
     "start": "node --no-warnings --experimental-strip-types ./scripts/expo-start.ts",
-    "reset-project": "node ./scripts/reset-project.js",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
@@ -29,6 +28,7 @@
     "@react-native-community/netinfo": "12.0.1",
     "@supabase/supabase-js": "^2.108.1",
     "expo": "~58.1.5",
+    "expo-asset": "~58.0.21",
     "expo-blur": "~58.0.7",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.13",
@@ -68,6 +68,7 @@
     "@types/react": "~19.3.0",
     "eslint": "^9.25.0",
     "eslint-config-expo": "~58.0.4",
+    "globals": "^14.0.0",
     "supabase": "^2.117.0",
     "typescript": "~6.0.3"
   },
