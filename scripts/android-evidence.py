@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 FLOWS = ("phase2-android", "recovery-capture", "recovery-offline", "recovery-reconnect", "recovery-upload-switch")
-UPLOAD_SWITCH_STAGES = ("recovery-upload-hold", "recovery-upload-isolation", "recovery-upload-receipt")
+UPLOAD_SWITCH_STAGES = ("recovery-upload-hold", "recovery-upload-isolation", "recovery-upload-resume", "recovery-upload-receipt")
 
 # Emit fixed checkpoint labels only. Maestro output can contain input values.
 RECOVERY_CHECKPOINTS = (
@@ -36,7 +36,8 @@ RECOVERY_CHECKPOINTS = (
     ("report waiting to send", "waiting for report upload"),
     ("continue using the app", "exit pending delivery screen"),
     ("no contributions yet", "Resident B has no contributions"),
-    ("ci held photo report", "fixture report"),
+    ("retry sending ci held photo report", "retry Resident A's upload"),
+    ("open report: ci held photo report", "find the delivered report in Resident A's contributions"),
 )
 
 
@@ -75,6 +76,9 @@ RECOVERY_SCREENS = {
     "Report waiting to send": "waiting for report upload",
     "Continue using the app": "exit pending delivery screen",
     "No contributions yet": "no map contributions",
+    "Contributions unavailable": "map contributions unavailable",
+    "Resize your contributions": "resident map contributions",
+    "Open report: CI held photo report": "delivered fixture report",
 }
 
 

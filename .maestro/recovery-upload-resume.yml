@@ -1,0 +1,17 @@
+appId: com.yourcompany.disasterlink
+name: Return to Resident A and resume the held upload
+---
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_A}
+- tapOn: Profile
+- extendedWaitUntil:
+    visible: Fixture Alpha Resident
+    timeout: 15000
+- runFlow: helpers/recovery-open.yml
+- runFlow:
+    when:
+      visible: Retry sending CI held photo report
+    commands:
+      - tapOn: Retry sending CI held photo report

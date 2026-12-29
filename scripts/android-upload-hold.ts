@@ -17,7 +17,7 @@ const reject = join(directory, 'reject');
 const release = join(directory, 'release');
 let photoDirectory: string | undefined;
 
-function record(event: 'upload' | 'interrupted' | 'unexpected-upload' | 'create' | 'delivered') {
+function record(event: 'upload' | 'interrupted' | 'unexpected-upload' | 'create' | 'delivered' | `create-status ${number}`) {
   appendFileSync(journal, event + '\n', { mode: 0o600 });
 }
 
@@ -78,7 +78,10 @@ const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, 
     headers: incoming.headers,
     signal: AbortSignal.timeout(35_000),
   }, (result) => {
-    if (isCreate && result.statusCode && result.statusCode >= 200 && result.statusCode < 300) record('delivered');
+    if (isCreate && result.statusCode) {
+      record(`create-status ${result.statusCode}`);
+      if (result.statusCode >= 200 && result.statusCode < 300) record('delivered');
+    }
     outgoing.writeHead(result.statusCode ?? 502, result.headers);
     result.on('error', () => outgoing.destroy());
     result.pipe(outgoing);
