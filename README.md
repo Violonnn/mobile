@@ -1,8 +1,25 @@
 # DisasterLink Mobile
 
+DisasterLink supports resident incident reporting, barangay and municipal response,
+Mayor oversight, and administrator-managed official access. The app uses Expo
+Router for navigation, Supabase Auth and Postgres for account and report data,
+and Storage for report evidence. [Documentation index](docs/README.md) ·
+[Security and permissions](SECURITY.md)
+
+## Demo
+
+Use the [resident auth demo](docs/resident-auth-demo-mode-guide.md) to exercise
+the registration and Forgot PIN screens with simulated codes in a development
+build. Set `EXPO_PUBLIC_DEMO_AUTH_MODE=true` in an ignored local environment file.
+Production builds disable this mode.
+
 ## First-time setup
 
-Install Node `22.23.1`, clone the repository, switch to the required branch, and run:
+Install Node `22.23.1`, clone the repository, and switch to the branch being
+tested. Copy `.env.example` to an ignored local environment file and set
+`EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_ANON_KEY` for the authorized
+test backend. Keep server and SMS provider credentials out of Expo environment
+variables. From `mobile`, run these commands.
 
 ```powershell
 npm run setup
@@ -61,13 +78,16 @@ Run the workflow once so GitHub can list the check, then select it in the branch
 settings. The workflow defines the status; branch protection is a separate
 repository setting.
 
-For local code checks, run `npm test` (Node and Deno are required). For database
-checks, use Docker and the local Supabase stack, apply migrations, then run:
+For local code checks, run `npm test` with Node and Deno. In an authorized
+disposable test environment, start the local Supabase stack to apply the
+migration chain and run the database checks. The Supabase CLI requires Docker.
 
 ```powershell
+npx --no-install supabase start
 npx --no-install supabase db lint --local --schema public --level error --fail-on error
 npm run test:rls
+npx --no-install supabase stop --no-backup
 ```
 
-CI checks complement phone testing. They do not verify native keyboards,
-permissions, touch interactions, or visual layout.
+Use the [physical-device verification checklist](docs/physical-device-verification.md)
+for native keyboards, permissions, touch interactions, and visual layout.

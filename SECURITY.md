@@ -1,6 +1,6 @@
 # DisasterLink Mobile — Security Checklist
 
-This document explains what we fixed, what you must configure in Supabase, and how login works.
+This guide describes the controls in the checked-in app and migration chain. Verify the target project and applied migrations before relying on these controls in a deployed environment.
 
 ---
 
@@ -48,61 +48,40 @@ supabase secrets set IPROG_SMS_API_TOKEN="your-api-token"
 
 `complete-registration` and `verify-login` use built-in env vars (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`).
 
-### 4. Leaked password protection (Free tier: not available)
+### 4. Account paths and provider settings
 
-Supabase's leaked-password check (Have I Been Pwned) is a **Pro+** setting. This
-project is on the **Free** plan, so the Security Advisor warning
-"Leaked Password Protection Disabled" is **expected and cannot be cleared** from
-the dashboard.
+Residents sign in with a phone number and PIN. Officials and administrators use
+email and password, so the project's password protection settings apply to those
+accounts when available. Confirm the target project's settings before rollout.
+Resident PIN checks and rate limiting run in the Edge Functions and database.
 
-This is acceptable here because the app's only end-user credential is a
-**phone OTP + 6-digit PIN** handled by edge functions — there is no native
-Supabase email/password login path in this codebase. (The
-`{userId}@login.disasterlink.invalid` addresses are server-only, used so
-`generateLink` can mint a session after a PIN check; users never type them.)
+Keep the Send SMS hook secret, IPROG API token, and service-role credentials in
+the authorized server environment. The Expo client uses only its public backend
+URL and key.
 
-Caveat: any account you create **manually in the Supabase Dashboard** with an
-email/password would not benefit from HIBP on Free — use unique passwords via a
-password manager, or upgrade to Pro to enable the check. When enabled, it only
-blocks new signups/password changes (not retroactive) and returns a distinct
-error any future password UI should surface specifically.
+### 5. Verify the candidate environment
 
-### 5. Deploy migration + functions
+Use an authorized disposable Supabase stack to apply migrations and exercise Auth,
+Storage and functions with synthetic fixtures. Before an approved deployment,
+check migration order, function compatibility, the SMS hook, and the device
+results. The CI workflows run checks on disposable services.
 
-```bash
-cd mobile
-supabase db push
-supabase functions deploy iprogsms-hook
-supabase functions deploy complete-registration
-supabase functions deploy verify-login
-```
+## Authentication and recovery
 
----
+| User | Sign-in and recovery |
+| --- | --- |
+| Resident | Registration verifies phone OTP before profile completion and server-side PIN hashing. The `verify-login` function checks the PIN and rate limit before issuing an Auth link for a synthetic internal email address. The app exchanges that link proof for a session. |
+| Resident using Forgot PIN | The recovery flow verifies fresh phone OTP, issues a short-lived one-use grant bound to the account and Auth session, and sends the new PIN to `reset-pin`. Completing recovery ends existing sessions. A recovery session has limited access until it completes. |
+| BDRRMO, MDRRMO and Mayor | Sign in with email and password. The official portal checks current active access and assigned role or barangay. Official enrollment starts with an administrator-issued invite, verifies the invited phone, and completes through a server-tracked registration attempt. Activation and invite consumption share a database transaction. |
+| Admin | Sign in with email and password. The admin portal verifies admin access on the server. Use the [invite recovery guide](docs/admin-invite-recovery.md) for partial official registrations and verify the recorded attempt before reconciliation. |
 
-## How login works now
-
-```
-Registration (first time):
-  Phone → OTP (SMS via iprogsms-hook → IPROG) → verify OTP → profile + PIN
-  → complete-registration (server hashes PIN with bcrypt)
-
-Return login:
-  Phone + PIN → verify-login edge function
-    → server bcrypt.compare (never on client)
-    → on success: admin generateLink (hidden internal email) → token_hash
-    → app calls auth.verifyOtp(token_hash, type: email) → Supabase session
-
-Why the hidden email?
-  Supabase generateLink only works with email, not phone.
-  At registration we store `{userId}@login.disasterlink.invalid` — users never see it.
-  It exists only so the server can create a session after PIN verification.
-```
-
-**Rule for students:** Never fetch `pin_hash`. Never compare PIN in React Native. Always call `verify-login`.
-
----
+Resident clients never receive PIN hashes. Lockout and validation errors use
+generic messages at the authentication boundary. Synthetic UI demo authentication
+is limited to development builds with an explicit flag.
 
 ## Manual test steps
+
+Use synthetic accounts on an authorized test backend.
 
 ### 1. Register end-to-end
 
@@ -158,51 +137,30 @@ const { error } = await supabase.from('profiles').insert({
 
 ---
 
-## Report privacy after Phase 0
+## Report, location and evidence access
 
-The three `20261030` migrations restrict internal report history to scoped
-officials, evidence rows and all storage variants to the active reporter or
-scoped officials, and unverified reports (including comments and upvotes) to
-their reporter or scoped officials. The independent access matrix is in
-`supabase/tests/report_access_privacy.sql`.
+| Actor | Access |
+| --- | --- |
+| Active Resident | Own source reports and permitted own evidence and activity. Another resident can see screened public posts through the public projection. |
+| Active BDRRMO officer | Reports in their barangay and reports accessible through eligible lead or support assignments. Workflow functions enforce current assignment and authority. |
+| Active MDRRMO officer | Municipal operational scope with workflow decisions gated by current incident responsibilities. |
+| Active Mayor | Dedicated oversight summaries, permitted timeline and screened previews. Raw report rows, private originals, contact and internal notes are excluded. Mayor actions cannot change report review or incident disposition. |
+| Active Admin | Administrative access for provisioning and account recovery. Applicable database policies grant administrative reads where defined. |
+| Signed-out, revoked or suspended session | Protected source and signing paths require active authorization. Recheck the role and session on access changes. |
 
-`report_feed_activity` intentionally uses owner rights so residents retain the
-existing feed-ordering timestamps without access to history notes. Its explicit
-`can_read_report_id` check limits rows, and its only columns are the report id
-and three timestamps. The Security Advisor definer-view warning is expected.
+Public posts use screened content, approved derivatives and explicit location
+sharing. Private evidence stays in restricted Storage. Signed URLs are temporary
+capabilities. Withdrawal and sign-out invalidate access to fresh URLs and clear
+affected client results. Verify the lifetime of an issued URL separately. The app
+maintains offline media and queue records by resident. Receipt durability precedes
+queued media deletion.
 
-Remaining exposures, scheduled in `docs/report-response-flow-plan.md`:
-
-The Phase 3 migration `20261102000200` additionally keeps `closed`
-reports private to their reporter and scoped officials. Rejecting a previously
-hidden pending report therefore cannot expose its content to other residents.
-Phase 3 retains the existing verified/escalated/resolved resident read behavior
-until T26. The three Phase 3 migrations are deployed to hosted Supabase for
-owner-authorized Expo Go testing. Thirteen hosted permission/catalog checks
-pass, including this privacy guard and operational-table RLS. No test reports
-or invented actions were added; version enforcement stays off.
-
-- **Until T26:** other residents can still read verified, escalated, and resolved
-  report titles, descriptions, exact incident pins, reporter names, comments,
-  and upvotes. They cannot read the evidence rows or sign original, display, or
-  thumbnail files. T26 replaces source-report access with limited public incidents.
-- **Until T31:** the Mayor retains full report detail, internal history, the
-  location-verification RPC, and raw evidence for existing screens. Reporter
-  contact preview/reveal and raw phone columns remain denied.
-
-Storage policy changes prevent new unauthorized signed URLs. Previously issued
-URLs remain usable until their expiry, and previously downloaded evidence may
-remain on a device; this migration cannot recall those copies.
-
-Local validation on 30 October 2026: every migration applied to a fresh local
-Supabase database, and `node_modules/.bin/supabase.cmd test db` passed both
-database suites (252 assertions, including 200 report privacy assertions).
-Hosted deployment on 30 October 2026: all three Phase 0 migrations were applied
-to **DisasterLink For Minglanilla** (`wkblsbtypaxvdgvkiopc`), alongside the already
-pending Mayor watchlist ambiguity repair. No migrations remain pending, and ten
-read-only hosted catalog checks confirm the installed privacy rules. Production
-test fixtures were not inserted. Expo Go device acceptance remains pending:
-verify the Phase 0 scenarios with reporter, other-resident, and official accounts.
+The checks in [report access privacy](supabase/tests/report_access_privacy.sql),
+[active profile authorization](supabase/tests/active_profile_authorization.sql),
+and [official workflow](supabase/tests/official_workflow_cutover.sql) exercise
+allow and deny cases. Use the [device checklist](docs/physical-device-verification.md)
+for shared-device recovery, supported-device results and issued-URL verification.
+These checks apply to the specific candidate and environment tested.
 
 ## Follow-ups (not yet implemented)
 
