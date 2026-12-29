@@ -6,7 +6,7 @@ device() { timeout 20 adb -s "$ANDROID_SERIAL" "$@"; }
 flow() {
   echo "Checking Android recovery: $1"
   local result=0
-  timeout 240 maestro --device "$ANDROID_SERIAL" test \
+  timeout "${2:-240}" maestro --device "$ANDROID_SERIAL" test \
     --debug-output="$RUNNER_TEMP/$1-debug" --format JUNIT --output "$RUNNER_TEMP/$1.xml" \
     -e PHONE_A="$PHASE2_PHONE_A" -e PHONE_B="$PHASE2_PHONE_B" -e PIN="$PHASE2_TEST_PIN" \
     ".maestro/$1.yml" >"$RUNNER_TEMP/$1.log" 2>&1 || result=$?
@@ -34,3 +34,67 @@ flow recovery-offline
 reconnect
 trap - EXIT
 flow recovery-reconnect
+
+(
+  fixture=$(mktemp -d "$RUNNER_TEMP/android-upload-XXXXXXXX")
+  proxy_pid=
+  cleanup_upload_hold() {
+    local result=$?
+    trap - EXIT
+    device reverse tcp:54321 tcp:54321 || result=1
+    if [[ -n "$proxy_pid" ]]; then
+      kill "$proxy_pid" 2>/dev/null || true
+      wait "$proxy_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$fixture" || result=1
+    exit "$result"
+  }
+  trap cleanup_upload_hold EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  touch "$fixture/events"
+  node scripts/android-upload-hold.ts "$fixture" &
+  proxy_pid=$!
+  for _ in {1..50}; do
+    kill -0 "$proxy_pid"
+    if [[ -f "$fixture/ready" ]]; then break; fi
+    sleep 0.1
+  done
+  [[ -f "$fixture/ready" ]] || { echo 'Android upload fixture did not start.' >&2; exit 1; }
+
+  require_event_count() {
+    local count
+    count=$(grep -Fxc -- "$1" "$fixture/events" || true)
+    if [[ "$count" != "$2" ]]; then
+      echo "Expected $2 Android fixture $1 events. Observed $count." >&2
+      return 1
+    fi
+  }
+
+  device reverse tcp:54321 tcp:54329
+  flow recovery-upload-hold 200
+  require_event_count upload 1
+  require_event_count create 0
+
+  # B is signed in. Finish the held request before B's cold start.
+  touch "$fixture/reject"
+  for _ in {1..50}; do
+    if grep -Fxq interrupted "$fixture/events"; then break; fi
+    sleep 0.1
+  done
+  require_event_count interrupted 1
+  flow recovery-upload-isolation 160
+  require_event_count upload 1
+  require_event_count unexpected-upload 0
+  require_event_count create 0
+
+  # B is signed out. Resident A can now sign back in and retry.
+  touch "$fixture/release"
+  flow recovery-upload-receipt 160
+  require_event_count unexpected-upload 0
+  require_event_count create 1
+  require_event_count delivered 1
+  node scripts/verify-android-upload-receipt.ts "$fixture"
+)
+touch "$RUNNER_TEMP/recovery-upload-switch-verified"

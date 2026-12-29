@@ -15,20 +15,7 @@ name: Capture an unsent photo before interruption
     visible: Fixture Alpha Resident
     timeout: 15000
 - runFlow: helpers/recovery-open.yml
-- tapOn: Take a photo
-# The API 35 emulator uses the stock camera with a virtual scene.
-- extendedWaitUntil:
-    visible:
-      id: '.*:id/shutter_button'
-    timeout: 20000
-- tapOn:
-    id: '.*:id/shutter_button'
-- tapOn:
-    id: '.*:id/done_button'
-- extendedWaitUntil:
-    visible:
-      id: report-attachment-preview-1
-    timeout: 30000
+- runFlow: helpers/recovery-take-photo.yml
 # Verify the online directory is ready before the next flow cuts connectivity.
 - scrollUntilVisible:
     element:

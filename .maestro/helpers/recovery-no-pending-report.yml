@@ -1,0 +1,13 @@
+appId: com.yourcompany.disasterlink
+---
+- assertVisible:
+    id: resident-report-action
+    text: '^Report an emergency$'
+- runFlow: recovery-open.yml
+- waitForAnimationToEnd
+- assertNotVisible: 'CI held photo report.*'
+- assertNotVisible: 'Retry sending.*'
+- assertNotVisible: 'Inspect photo.*'
+- assertNotVisible:
+    id: report-attachment-preview-1
+- assertNotVisible: 'Saved .* unavailable.*'

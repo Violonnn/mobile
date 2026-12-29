@@ -1,0 +1,37 @@
+appId: com.yourcompany.disasterlink
+name: Deliver the original waiting report and reopen as Resident A
+---
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_A}
+- tapOn: Profile
+- extendedWaitUntil:
+    visible: Fixture Alpha Resident
+    timeout: 15000
+- runFlow: helpers/recovery-open.yml
+- runFlow:
+    when:
+      visible: Retry sending CI held photo report
+    commands:
+      - tapOn: Retry sending CI held photo report
+- extendedWaitUntil:
+    notVisible: 'CI held photo report is waiting to send\.'
+    timeout: 45000
+- tapOn: Close report
+- tapOn:
+    id: android:id/button1
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: Open profile
+    timeout: 45000
+- tapOn: Map
+- extendedWaitUntil:
+    visible: Resize your contributions
+    timeout: 30000
+- tapOn: Resize your contributions
+- extendedWaitUntil:
+    visible: 'Open report: CI held photo report'
+    timeout: 30000
+- runFlow: helpers/recovery-no-pending-report.yml

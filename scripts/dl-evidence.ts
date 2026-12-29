@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 const repo = 'Violonnn/mobile';
 const api = 'https://api.github.com/repos/' + repo + '/actions/';
-const flows = ['phase2-android', 'recovery-capture', 'recovery-offline', 'recovery-reconnect'];
+const flows = ['phase2-android', 'recovery-capture', 'recovery-offline', 'recovery-reconnect', 'recovery-upload-switch'];
 const bundle = ['Export production JavaScript bundle'];
 
 // Keep these contracts independent of the workflow under review.
@@ -25,8 +25,8 @@ export const contracts: Record<string, Record<string, string[]>> = {
   'phase2-android.yml': {
     'Resident account isolation on Android': ['Install from lockfile', 'Start disposable Supabase',
       'Prepare synthetic accounts and reports', 'Assemble standalone test APK',
-      'Serve and verify resident PIN login', 'Exercise resident isolation and interrupted capture recovery',
-      'Validate four Android results', 'Publish Android flow result', 'Stop disposable Supabase'],
+      'Serve and verify resident PIN login', 'Exercise resident isolation, capture recovery, and pending upload',
+      'Validate Android recovery and delivery results', 'Publish Android flow result', 'Stop disposable Supabase'],
   },
 };
 

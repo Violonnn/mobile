@@ -7,7 +7,8 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-FLOWS = ("phase2-android", "recovery-capture", "recovery-offline", "recovery-reconnect")
+FLOWS = ("phase2-android", "recovery-capture", "recovery-offline", "recovery-reconnect", "recovery-upload-switch")
+UPLOAD_SWITCH_STAGES = ("recovery-upload-hold", "recovery-upload-isolation", "recovery-upload-receipt")
 
 # Emit fixed checkpoint labels only. Maestro output can contain input values.
 RECOVERY_CHECKPOINTS = (
@@ -28,6 +29,14 @@ RECOVERY_CHECKPOINTS = (
     ("close preview", "dismiss photo preview"),
     ("discard from device", "discard recovered photo"),
     ("log out", "resident account switch"),
+    ("fixture beta resident", "confirmed Resident B"),
+    ("continue to location", "open report location"),
+    ("confirm incident location", "confirm fixture location"),
+    ("send report", "send fixture report"),
+    ("report waiting to send", "waiting for report upload"),
+    ("continue using the app", "exit pending delivery screen"),
+    ("no contributions yet", "Resident B has no contributions"),
+    ("ci held photo report", "fixture report"),
 )
 
 
@@ -63,6 +72,9 @@ RECOVERY_SCREENS = {
     "CI Device Barangay": "seeded barangay",
     "Offline reporting": "offline workspace",
     "Could not check resident access": "access unavailable",
+    "Report waiting to send": "waiting for report upload",
+    "Continue using the app": "exit pending delivery screen",
+    "No contributions yet": "no map contributions",
 }
 
 
@@ -112,15 +124,17 @@ elif __name__ == "__main__" and sys.argv[1:] == ["--screen"]:
         diagnose_screen(sys.stdin.buffer.read(262145))
     except (ValueError, ElementTree.ParseError):
         sys.exit(2)
-elif __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--diagnose" and sys.argv[2] in FLOWS[1:]:
+elif __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--diagnose" and sys.argv[2] in FLOWS[1:-1] + UPLOAD_SWITCH_STAGES:
     log = Path(os.environ["RUNNER_TEMP"]) / (sys.argv[2] + ".log")
     with log.open("rb") as source:
         source.seek(max(0, log.stat().st_size - 65536))
         diagnose(source.read(65536).decode("utf8", errors="replace"))
 elif __name__ == "__main__" and len(sys.argv) == 1:
     directory = Path(os.environ["RUNNER_TEMP"])
-    for flow in FLOWS:
+    for flow in FLOWS[:-1] + UPLOAD_SWITCH_STAGES:
         validate(directory / (flow + ".xml"))
+    if not (directory / "recovery-upload-switch-verified").is_file():
+        raise ValueError("Android upload-switch receipt verification is missing")
     result = {
         "sha": os.environ["GITHUB_SHA"],
         "run": int(os.environ["GITHUB_RUN_ID"]),

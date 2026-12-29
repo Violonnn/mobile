@@ -58,9 +58,9 @@ test('both CI contracts require matching jobs, every bundle and successful clean
 
 test('old isolation report, stale attempts, missing flows and wrong SHAs cannot certify recovery', () => {
   const summary = { run: 42, sha: revision.head, attempt: 2,
-    passed: ['phase2-android', 'recovery-capture', 'recovery-offline', 'recovery-reconnect'] };
+    passed: ['phase2-android', 'recovery-capture', 'recovery-offline', 'recovery-reconnect', 'recovery-upload-switch'] };
   assert.ok(validSummary(summary, run(android)));
-  for (const change of [{ run: 41 }, { attempt: 1 }, { sha: 'other' }, { passed: ['phase2-android'] }]) {
+  for (const change of [{ run: 41 }, { attempt: 1 }, { sha: 'other' }, { passed: summary.passed.slice(0, -1) }]) {
     assert.equal(validSummary({ ...summary, ...change }, run(android)), false);
   }
 });

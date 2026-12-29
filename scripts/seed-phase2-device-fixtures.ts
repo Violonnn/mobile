@@ -62,7 +62,8 @@ for (const file of ['original.jpg', 'display.jpg', 'thumbnail.jpg']) {
 }
 
 const fixtureSql = `do $fixture$ begin
-  insert into public.barangays(id, name) values ('${barangayId}', 'CI Device Barangay');
+  insert into public.barangays(id, name, centroid) values ('${barangayId}', 'CI Device Barangay',
+    extensions.st_setsrid(extensions.st_makepoint(123.8,10.25),4326)::extensions.geography);
   ${residents.map(({ id, digits, name }) => `
     insert into public.app_profiles(id, role, first_name, last_name, barangay_id, status)
       values ('${id}', 'resident', '${name}', 'Resident', '${barangayId}', 'active')
@@ -104,6 +105,7 @@ appendFileSync(environmentFile, [
   `EXPO_PUBLIC_SUPABASE_ANON_KEY=${anonKey}`,
   `PHASE2_PHONE_A=${residents[0].digits}`,
   `PHASE2_PHONE_B=${residents[1].digits}`,
+  `PHASE2_RESIDENT_A_ID=${residents[0].id}`,
   `PHASE2_TEST_PIN=${pin}`,
   '',
 ].join('\n'));

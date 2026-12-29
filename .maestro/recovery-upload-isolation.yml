@@ -1,0 +1,23 @@
+appId: com.yourcompany.disasterlink
+name: Verify Resident B has no pending report before or after restart
+---
+- runFlow: helpers/recovery-no-pending-report.yml
+- stopApp
+- launchApp
+- extendedWaitUntil:
+    visible: Open profile
+    timeout: 45000
+- tapOn: Profile
+- extendedWaitUntil:
+    visible: Fixture Beta Resident
+    timeout: 15000
+- tapOn: Map
+- extendedWaitUntil:
+    visible: Resize your contributions
+    timeout: 30000
+- tapOn: Resize your contributions
+- extendedWaitUntil:
+    visible: No contributions yet
+    timeout: 30000
+- runFlow: helpers/recovery-no-pending-report.yml
+- runFlow: helpers/recovery-logout.yml

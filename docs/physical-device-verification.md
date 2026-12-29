@@ -13,6 +13,8 @@ Use this checklist for the final device pass after implementation. The pending P
 
 **Roles** Resident A, then Resident B, then Resident A.
 
+The Android recovery workflow runs this sequence with a disposable backend and two synthetic Residents. Its CI result checks the waiting screen, B's empty report workspace and contributions after restart, and a single server receipt with the original operation ID and photo for A. The iPhone check below still needs a phone-reachable test fixture. Capture receipt-before-cleanup evidence separately for that run.
+
 1. Keep Wi-Fi or mobile data on. Sign in as Resident A, submit a synthetic report with a photo, and wait for the operator to confirm that the fixture is holding that upload. Wait for the delivery screen to show a pending or waiting state.
    **Expected** The report waits on the phone and the photo remains recoverable. Sign-in remains available over the network.
 2. Tap **Continue in app**, sign out of A, and sign in as B on the same phone. Open the report form and the map. Close and reopen the app as B.

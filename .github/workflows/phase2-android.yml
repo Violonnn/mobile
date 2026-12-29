@@ -16,7 +16,7 @@ jobs:
   resident-account-switch:
     name: Resident account isolation on Android
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 75
     env:
       EXPO_NO_DOTENV: '1'
       EXPO_PUBLIC_DEMO_AUTH_MODE: 'false'
@@ -90,8 +90,8 @@ jobs:
           echo 'Disposable resident PIN login endpoint failed readiness.' >&2
           exit 1
 
-      - name: Exercise resident isolation and interrupted capture recovery
-        timeout-minutes: 22
+      - name: Exercise resident isolation, capture recovery, and pending upload
+        timeout-minutes: 32
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -100,7 +100,7 @@ jobs:
           disable-animations: true
           script: bash scripts/run-phase2-android-flow.sh && bash scripts/run-android-recovery.sh
 
-      - name: Validate four Android results
+      - name: Validate Android recovery and delivery results
         run: python3 scripts/android-evidence.py
 
       - name: Publish Android flow result

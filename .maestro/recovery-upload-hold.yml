@@ -1,0 +1,80 @@
+appId: com.yourcompany.disasterlink
+name: Hold Resident A's photo and sign in as Resident B
+---
+- stopApp
+- launchApp:
+    permissions:
+      camera: allow
+      location: allow
+- extendedWaitUntil:
+    visible: Open profile
+    timeout: 45000
+- tapOn: Profile
+- extendedWaitUntil:
+    visible: Fixture Alpha Resident
+    timeout: 15000
+- runFlow: helpers/recovery-open.yml
+- runFlow: helpers/recovery-take-photo.yml
+- scrollUntilVisible:
+    element:
+      text: 'Continue to report details|^Continue$'
+    direction: DOWN
+- tapOn:
+    text: 'Continue to report details|^Continue$'
+- tapOn: Incident type Flood
+- scrollUntilVisible:
+    element:
+      text: 'What happened\?'
+    direction: DOWN
+- tapOn: 'What happened\?'
+- inputText: CI held photo report
+- hideKeyboard
+- scrollUntilVisible:
+    element: Describe what responders should know
+    direction: DOWN
+- tapOn: Describe what responders should know
+- inputText: Synthetic photo delivery for the shared device check.
+- hideKeyboard
+- scrollUntilVisible:
+    element:
+      id: resident-select-barangay
+    direction: DOWN
+- tapOn:
+    id: resident-select-barangay
+- extendedWaitUntil:
+    visible: 'Select CI Device Barangay|CI Device Barangay'
+    timeout: 15000
+- tapOn: 'Select CI Device Barangay|CI Device Barangay'
+- scrollUntilVisible:
+    element: Continue to location
+    direction: DOWN
+- setLocation:
+    latitude: 10.25
+    longitude: 123.8
+- tapOn: Continue to location
+- scrollUntilVisible:
+    element: 'Confirm incident location|Confirm location'
+    direction: DOWN
+    timeout: 40000
+- tapOn: 'Confirm incident location|Confirm location'
+- scrollUntilVisible:
+    element: Send report
+    direction: DOWN
+- tapOn: Send report
+- extendedWaitUntil:
+    visible: Report waiting to send
+    timeout: 45000
+- tapOn: 'Continue using the app|Continue in app'
+- extendedWaitUntil:
+    visible: Profile
+    timeout: 15000
+- tapOn: Profile
+- runFlow: helpers/phase2-resident-logout.yml
+- runFlow:
+    file: helpers/phase2-resident-login.yml
+    env:
+      PHONE: ${PHONE_B}
+- tapOn: Profile
+- extendedWaitUntil:
+    visible: Fixture Beta Resident
+    timeout: 15000
