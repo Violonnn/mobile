@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleProp, Text, TextStyle, View } from 'react-native';
+import { StyleProp, TextStyle, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { registerStyles as styles, registerColors } from '../../styles/screens/register.styles';
+import StatusText from '../ui/StatusText';
 
 type Props = {
   message: string;
@@ -22,9 +23,9 @@ export default function FieldError({ message, centered = false, textStyle }: Pro
         color={registerColors.error}
         style={{ marginTop: 2 }}
       />
-      <Text style={[styles.fieldErrorText, centered && styles.fieldErrorTextCentered, textStyle]}>
+      <StatusText style={[styles.fieldErrorText, centered && styles.fieldErrorTextCentered, textStyle]}>
         {message}
-      </Text>
+      </StatusText>
     </View>
   );
 }

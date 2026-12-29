@@ -360,6 +360,15 @@ export function formatReportLocation(report: MapReportMarker): string {
   return `${report.latitude.toFixed(5)}, ${report.longitude.toFixed(5)}`;
 }
 
+function isMapReportRow(value: unknown): value is Record<string, unknown> & { id: string; reporter_id: string } {
+  return Boolean(value && typeof value === 'object' && 'id' in value && typeof value.id === 'string' && value.id
+    && 'reporter_id' in value && typeof value.reporter_id === 'string' && value.reporter_id);
+}
+
+function numericCoordinate(value: unknown): number {
+  return typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+}
+
 /** Fetch pins for the interactive map (includes reporter, location, media). */
 export async function fetchMapReports(options?: {
   ownOnly?: boolean;
@@ -415,7 +424,11 @@ export async function fetchMapReports(options?: {
         return { data: null, error: pageResult.error };
       }
 
-      const pageRows = (pageResult.data ?? []) as unknown as Record<string, unknown>[];
+      const pageRows: unknown = pageResult.data ?? [];
+      if (!Array.isArray(pageRows) || !pageRows.every(isMapReportRow)
+        || (options?.ownOnly && pageRows.some(row => row.reporter_id !== session?.user.id))) {
+        return { data: null, error: { message: 'Could not read your report list. Try again.' } };
+      }
       rows.push(...pageRows);
 
       if (!options?.loadAll || pageRows.length === 0) break;
@@ -438,10 +451,10 @@ export async function fetchMapReports(options?: {
     return { reports: [], error: error.message };
   }
 
-  const baseRows = ((data ?? []) as unknown as Record<string, unknown>[]).filter(
+  const baseRows = (data ?? []).filter(
     (row) =>
-      Number.isFinite(Number(row.latitude)) &&
-      Number.isFinite(Number(row.longitude)),
+      Number.isFinite(numericCoordinate(row.latitude)) &&
+      Number.isFinite(numericCoordinate(row.longitude)),
   );
 
   const reportIds = baseRows.map((row) => String(row.id));
@@ -678,13 +691,16 @@ export async function fetchMapReportById(
     reportResult = await fetchReport(REPORTS_MAP_LEGACY_SELECT);
   }
   const { error } = reportResult;
-  const row = reportResult.data as unknown as Record<string, unknown> | null;
+  const row: unknown = reportResult.data;
 
   if (error) return { report: null, error: error.message };
-  if (!row) return { report: null, error: 'This report is no longer available.' };
+  if (!isMapReportRow(row) || row.id.toLowerCase() !== reportId.trim().toLowerCase()
+    || (options?.ownOnly && row.reporter_id !== session?.user.id)) {
+    return { report: null, error: 'This report is no longer available.' };
+  }
 
-  const latitude = Number(row.latitude);
-  const longitude = Number(row.longitude);
+  const latitude = numericCoordinate(row.latitude);
+  const longitude = numericCoordinate(row.longitude);
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
     return { report: null, error: 'This report has an invalid location.' };
   }

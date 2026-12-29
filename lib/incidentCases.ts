@@ -10,6 +10,7 @@ import { hasCurrentResponseAction } from './reportLifecycle';
 import { supabase } from './supabase';
 import { getOfficialReportPublicationReview, notifyReportPublicationChanged } from './reportPublication';
 import { resolveSignedMediaUrls } from './mediaUrlCache';
+import { isUuid, randomUuid } from './uuid';
 
 export type IncidentAction =
   | 'log_event'
@@ -97,8 +98,6 @@ export type IncidentCaseDetail = {
 type DatabaseRow = Record<string, unknown>;
 const INCIDENT_FIELDS =
   'id, source_report_id, barangay_id, verification, state, coordination, lead_office, lead_barangay_id, municipal_finding, confirmed_at, municipal_finding_at, legacy_resolution, public_summary, public_correction, public_title, public_caption, public_landmark, withdrawn_at, is_sensitive, public_location_mode, public_location_reason, created_at';
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function nullableText(value: unknown): string | null {
   return value == null ? null : String(value);
@@ -149,7 +148,7 @@ async function fetchActorNames(
 export async function fetchIncidentEvents(
   incidentCaseId: string,
 ): Promise<{ events: IncidentEvent[]; error: string | null }> {
-  if (!UUID_PATTERN.test(incidentCaseId)) {
+  if (!isUuid(incidentCaseId)) {
     return { events: [], error: 'Invalid incident id.' };
   }
   const { data, error } = await supabase.from('incident_events')
@@ -284,7 +283,7 @@ export async function fetchIncidentCaseDetail(
   incidentCaseId: string,
   scope: OfficialAccessScope,
 ): Promise<{ incident: IncidentCaseDetail | null; error: string | null }> {
-  if (scope.role !== 'officer' || !UUID_PATTERN.test(incidentCaseId)) {
+  if (scope.role !== 'officer' || !isUuid(incidentCaseId)) {
     return { incident: null, error: 'Incident is unavailable in your scope.' };
   }
   const { data: row, error } = await supabase.from('incident_cases').select(
@@ -435,7 +434,7 @@ async function incidentMutation(
   fields: Record<string, unknown>,
   validationError: string | null = null,
 ) {
-  if (!UUID_PATTERN.test(id)) {
+  if (!isUuid(id)) {
     return { error: 'Invalid incident or request id.' };
   }
   if (validationError) return { error: validationError };
@@ -463,7 +462,7 @@ export async function recordIncidentFinding(
     sensitivityReason?: string | null;
   },
 ): Promise<{ error: string | null; publicAvailable?: boolean; publicationStatus?: string | null }> {
-  if (!UUID_PATTERN.test(input.incidentCaseId)) return { error: 'Invalid incident id.' };
+  if (!isUuid(input.incidentCaseId)) return { error: 'Invalid incident id.' };
   const validationError = validateFlowText(input.note, true) ??
     validateFlowText(input.publicCorrection, false, 280) ??
     validateFlowText(input.sensitivityReason, Boolean(input.markIncidentSensitive), 280);
@@ -472,13 +471,7 @@ export async function recordIncidentFinding(
   if (publications.some((publication) => publication.photoMediaIds.some((id) => !publication.photoVersions?.[id]))) {
     return { error: 'Reload and review each selected photo before publishing.' };
   }
-  const operationId = input.operationId ?? (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-      const randomValue = Math.floor(Math.random() * 16);
-      const value = character === 'x' ? randomValue : (randomValue & 0x3) | 0x8;
-      return value.toString(16);
-    }));
+  const operationId = input.operationId ?? randomUuid();
   try {
     const { data, error } = await supabase.rpc('record_incident_finding_with_publication', {
       p_operation_id: operationId,

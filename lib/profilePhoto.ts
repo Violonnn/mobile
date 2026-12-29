@@ -5,6 +5,7 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { getActiveSession } from './auth';
 import { promptOpenSettings } from './permissions';
 import { supabase } from './supabase';
+import { randomUuid } from './uuid';
 
 const PROFILE_PHOTO_BUCKET = 'profile-photos';
 const PROFILE_PHOTO_MAX_BYTES = 5 * 1024 * 1024;
@@ -28,18 +29,6 @@ function isAllowedImage(asset: ImagePicker.ImagePickerAsset): boolean {
 
   const extension = fileExtension(asset.fileName || asset.uri);
   return ALLOWED_IMAGE_EXTENSIONS.has(extension);
-}
-
-function randomUuid(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-    const randomValue = (Math.random() * 16) | 0;
-    const value = character === 'x' ? randomValue : (randomValue & 0x3) | 0x8;
-    return value.toString(16);
-  });
 }
 
 function safeProfilePhotoPath(path: string | null | undefined): string | null {

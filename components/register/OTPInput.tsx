@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,7 +7,7 @@ import {
   StyleSheet,
   type TextInputInstance,
 } from 'react-native';
-import { registerStyles as styles } from '../../styles/screens/register.styles';
+import { registerColors, registerStyles as styles } from '../../styles/screens/register.styles';
 import { getOtpDimensions } from '../../lib/layout';
 
 const OTP_LENGTH = 6;
@@ -26,6 +26,7 @@ export default function OTPInput({
   availableWidth,
 }: Props) {
   const hiddenInputRef = useRef<TextInputInstance>(null);
+  const [focused, setFocused] = useState(false);
   const { boxWidth, boxHeight, gap, fontSize } = getOtpDimensions(
     OTP_LENGTH,
     56,
@@ -40,7 +41,8 @@ export default function OTPInput({
 
   return (
     <View style={localStyles.container}>
-      <Pressable onPress={handlePress} style={[styles.otpBoxRow, { gap }]}>
+      <Pressable onPress={handlePress} style={[styles.otpBoxRow, { gap }]}
+        accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" aria-hidden tabIndex={-1}>
         {digits.map((digit, i) => {
           const isActive = value.length === i;
           return (
@@ -55,6 +57,9 @@ export default function OTPInput({
               ]}
             >
               <Text style={[styles.otpBoxText, { fontSize }]}>{digit}</Text>
+              {focused && i === Math.min(value.length, OTP_LENGTH - 1) ? (
+                <View pointerEvents="none" style={localStyles.focusOutline} />
+              ) : null}
             </View>
           );
         })}
@@ -63,6 +68,10 @@ export default function OTPInput({
       <TextInput
         ref={hiddenInputRef}
         value={value}
+        accessibilityLabel="Six-digit verification code"
+        aria-invalid={hasError}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         onChangeText={(text) => {
           const numericText = text.replace(/\D/g, '').slice(0, OTP_LENGTH);
           onChange(numericText);
@@ -91,5 +100,12 @@ const localStyles = StyleSheet.create({
     height: '100%',
     opacity: 0,
     zIndex: 1,
+  },
+  focusOutline: {
+    ...StyleSheet.absoluteFill,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: registerColors.primary,
+    margin: 3,
   },
 });

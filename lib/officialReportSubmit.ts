@@ -11,7 +11,6 @@ import {
   buildDerivativeStoragePath,
   buildStoragePath,
   deletePersistedReportMedia,
-  randomUuid,
   totalVideoSeconds,
   uploadReportMedia,
   type CapturedMedia,
@@ -20,6 +19,8 @@ import type { GpsPosition } from './location';
 import type { IncidentType } from './incidentTypes';
 import { notifyReportPublicationChanged } from './reportPublication';
 import type { FieldPhotoReview } from './fieldPhotoReview';
+import { MAX_PHOTOS, MAX_VIDEO_SECONDS } from './mediaPolicy';
+import { randomUuid } from './uuid';
 
 export type OfficialReportMediaPayload = {
   id: string;
@@ -72,9 +73,6 @@ export type CorrectOfficialReportLocationInput = {
   barangayId?: string | null;
   note?: string;
 };
-
-const MAX_PHOTOS = 3;
-const MAX_VIDEO_SECONDS = 30;
 
 /** Soft media validation for optional official attachments. */
 export function validateOptionalOfficialMedia(

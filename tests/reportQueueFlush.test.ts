@@ -6,6 +6,7 @@ import ts from 'typescript';
 
 import { isOutsideCoverageError, readEdgeFunctionErrorCode, readEdgeFunctionErrorMessage } from '../lib/edgeFunctionErrors.ts';
 import * as mediaPolicy from '../lib/mediaPolicy.ts';
+import * as uuid from '../lib/uuid.ts';
 import type { QueuedMedia, QueuedReport } from '../lib/reportQueue';
 
 function loadModule(path: string, dependencies: Record<string, unknown>, globals = {}): Record<string, unknown> {
@@ -266,6 +267,7 @@ test('media upload uses the owner bearer and rechecks it after reading each deri
     'expo-video-thumbnails': {},
     './permissions': {},
     './mediaPolicy': mediaPolicy,
+    './uuid': uuid,
     './supabase': { supabase: { storage: { from: () => ({
       upload: async (path: string, _bytes: ArrayBuffer, options: { headers?: Record<string, string> }) => {
         uploads.push({ path, authorization: options.headers?.Authorization });
@@ -600,8 +602,8 @@ for (const kind of ['photo', 'video'] as const) {
       'expo-file-system': { Directory, File, Paths: { document: 'fixture' } },
       'expo-image-manipulator': { manipulateAsync: interrupt, SaveFormat: { JPEG: 'jpeg' } },
       'expo-video-thumbnails': { getThumbnailAsync: interrupt },
-      './permissions': {}, './mediaPolicy': mediaPolicy, './supabase': {},
-    }, { crypto: { randomUUID: () => 'capture' } }) as unknown as typeof import('../lib/reportMedia');
+      './permissions': {}, './mediaPolicy': mediaPolicy, './supabase': {}, './uuid': { randomUuid: () => 'capture' },
+    }) as unknown as typeof import('../lib/reportMedia');
     const ledger = new Map<string, string>();
     const queue = loadStorageQueue(ledger);
     const reserve = (item: QueuedMedia | Omit<QueuedMedia, 'uploadStatus'>) => queue.trackCapture('reporter', item);
@@ -647,7 +649,7 @@ test('official queue distinguishes incomplete metadata, partial signing and veri
   const official = loadModule('../lib/officialReports.ts', {
     'react-native': {}, './supabase': { supabase: { from: () => query } },
     './auth': {}, './reports': {}, './invites': {}, './incidentTypes': {}, './schemaCompatibility': {},
-    './reportPublication': {}, './reportLifecycle': {}, './incidentCases': {},
+    './reportPublication': {}, './reportLifecycle': {}, './incidentCases': {}, './uuid': uuid,
     './mediaUrlCache': { resolveSignedMediaUrls: async ({ storagePaths }: { storagePaths: string[] }) => {
       if (!storagePaths.length) return { urls: new Map() };
       signs++;
@@ -672,6 +674,80 @@ test('official queue distinguishes incomplete metadata, partial signing and veri
   assert.equal(legacy.counts?.get('a'), 1);
   assert.equal(legacy.thumbnails.get('a')?.thumbnailUrl, null);
   assert.equal(reads, 6);
+});
+
+test('workflow queue distinguishes missing or malformed metadata from a confirmed empty page', async () => {
+  let result: unknown = null;
+  const counts = { unverified: 0, verified: 0, escalated: 0, resolved: 0, closed: 0, total: 0 };
+  const official = loadModule('../lib/officialReports.ts', {
+    'react-native': {}, './supabase': { supabase: { rpc: async () => ({ data: result, error: null }) } },
+    './auth': {}, './reports': {}, './invites': { formatInviteKind: () => 'MDRRMO' }, './incidentTypes': {},
+    './schemaCompatibility': {}, './reportPublication': {}, './reportLifecycle': {}, './incidentCases': {},
+    './mediaUrlCache': {}, './uuid': uuid,
+  }) as unknown as typeof import('../lib/officialReports');
+  const scope = { role: 'officer', barangay_id: null, barangay_name: null, email: 'test@example.test' } as const;
+  const load = () => official.fetchOfficialReportQueue(scope, { queue: 'map_municipal_requests' });
+  assert.ok((await load()).error);
+  result = { ids: [], counts: { total: 0 } };
+  assert.ok((await load()).error);
+  result = { ids: ['invalid'], counts };
+  assert.ok((await load()).error);
+  result = { ids: [], counts };
+  const confirmed = await load();
+  assert.equal(confirmed.error, null);
+  assert.equal(confirmed.counts.total, 0);
+});
+
+test('resident map rejects malformed rows, foreign detail responses and missing coordinates', async () => {
+  let data: unknown;
+  const query = {
+    select: () => query, order: () => query, eq: () => query,
+    range: async () => ({ data, error: null }), maybeSingle: async () => ({ data, error: null }),
+  };
+  const reports = loadModule('../lib/reports.ts', {
+    './supabase': { supabase: { from: () => query } }, './validation/name': {},
+    './auth': { getActiveSession: async () => ({ user: { id: 'resident-a' } }) }, './reportMedia': {},
+    './reportQueue': {}, './reportQueueFlush': {}, './profile': {}, './incidentTypes': {},
+    './schemaCompatibility': { isProfilePhotoSchemaMissing: () => false }, './mediaUrlCache': {},
+    '../styles/theme': { colors: {} }, './reportLifecycle': {}, './reportPresentation': {},
+  }) as unknown as typeof import('../lib/reports');
+  data = [{ reporter_id: 'resident-a' }];
+  assert.ok((await reports.fetchMapReports({ includePending: false })).error);
+  data = { id: 'report-a', reporter_id: 'resident-b', latitude: 10, longitude: 120 };
+  assert.equal((await reports.fetchMapReportById('report-a', { ownOnly: true })).report, null);
+  data = { id: 'report-a', reporter_id: 'resident-a', latitude: null, longitude: null };
+  assert.match((await reports.fetchMapReportById('report-a', { ownOnly: true })).error ?? '', /invalid location/);
+});
+
+test('report UUID generation keeps both the platform and client-compatible paths', () => {
+  const expected = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa';
+  const native = loadModule('../lib/uuid.ts', {}, { crypto: { randomUUID: () => expected } }) as typeof uuid;
+  const fallback = loadModule('../lib/uuid.ts', {}, { Math: { floor: Math.floor, random: () => 0.625 } }) as typeof uuid;
+  assert.equal(native.randomUuid(), expected);
+  assert.equal(fallback.randomUuid(), expected);
+  assert.equal(uuid.isUuid(expected.toUpperCase()), true);
+  assert.equal(uuid.isUuid(` ${expected}`), false);
+});
+
+test('resident and official media keep the same photo and duration limits and different evidence requirements', () => {
+  const shared = { './permissions': {}, './mediaPolicy': mediaPolicy, './supabase': {}, './uuid': uuid };
+  const resident = loadModule('../lib/reportMedia.ts', {
+    ...shared, 'expo-image-picker': {}, 'expo-file-system': {}, 'expo-image-manipulator': {}, 'expo-video-thumbnails': {},
+  }) as typeof import('../lib/reportMedia');
+  const official = loadModule('../lib/officialReportSubmit.ts', {
+    ...shared, './auth': {}, './reportPublication': {}, './edgeFunctionErrors': {}, './reportMedia': resident,
+  }) as typeof import('../lib/officialReportSubmit');
+  const media = (type: 'photo' | 'video', durationSeconds: number | null = null) => ({
+    id: 'synthetic', type, durationSeconds, localUri: 'file:///synthetic', mimeType: 'synthetic', extension: 'synthetic',
+  });
+  assert.ok(resident.validateCapturedMedia([]));
+  assert.equal(official.validateOptionalOfficialMedia([]), null);
+  for (const validate of [resident.validateCapturedMedia, official.validateOptionalOfficialMedia]) {
+    assert.equal(validate(Array(3).fill(media('photo'))), null);
+    assert.match(validate(Array(4).fill(media('photo'))) ?? '', /3 photos/);
+    assert.equal(validate([media('video', 29), media('video', 1)]), null);
+    assert.match(validate([media('video', 29), media('video', 2)]) ?? '', /30 seconds/);
+  }
 });
 
 test('a stale flush request cannot displace a second owner during upload', async () => {
@@ -964,6 +1040,49 @@ function findNodes(tree: unknown, predicate: (node: Rendered) => boolean): Rende
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 const press = (node: Rendered) => (node.props.onPress as () => void)();
 
+test('status changes announce once on iOS and use platform status semantics elsewhere', () => {
+  const announced: string[] = [];
+  const platform = { OS: 'ios' };
+  const view = mountFixture('../components/ui/StatusText.tsx', {
+    'react-native': { Text: 'Text', Platform: platform, AccessibilityInfo: {
+      announceForAccessibility: (message: string) => announced.push(message),
+    } },
+  });
+  view.render({ children: 'Report waiting to send' });
+  view.render({ children: 'Report waiting to send' });
+  view.render({ children: 'Report sent' });
+  assert.deepEqual(announced, ['Report waiting to send', 'Report sent']);
+  platform.OS = 'android';
+  assert.equal(view.render({ children: 'Report not sent yet' }).props.accessibilityLiveRegion, 'polite');
+  platform.OS = 'web';
+  assert.equal(view.render({ children: 'Report not sent yet' }).props.role, 'status');
+  view.unmount();
+});
+
+test('OTP exposes one labeled input and a focus outline while keeping digit cleanup', () => {
+  const codes: string[] = [];
+  const view = mountFixture('../components/register/OTPInput.tsx', {
+    'react-native': { View: 'View', Text: 'Text', TextInput: 'TextInput', Pressable: 'Pressable', StyleSheet: { create: (value: unknown) => value } },
+    '../../lib/layout': { getOtpDimensions: () => ({}) },
+    '../../styles/screens/register.styles': { registerStyles: {}, registerColors: { primary: 'outline' } },
+  });
+  const render = () => view.render({ value: '', onChange: (code: string) => codes.push(code) });
+  const tree = render();
+  const inputs = findNodes(tree, node => node.type === 'TextInput');
+  assert.equal(inputs.length, 1);
+  const [input] = inputs;
+  assert.equal(input.props.accessibilityLabel, 'Six-digit verification code');
+  assert.equal(input.props.autoComplete, 'sms-otp');
+  assert.equal(findNodes(tree, node => node.type === 'Pressable')[0].props['aria-hidden'], true);
+  (input.props.onChangeText as (value: string) => void)('a12-3456-7');
+  assert.deepEqual(codes, ['123456']);
+  (input.props.onFocus as () => void)();
+  assert.equal(findNodes(render(), node => node.props.pointerEvents === 'none').length, 1);
+  (input.props.onBlur as () => void)();
+  assert.equal(findNodes(render(), node => node.props.pointerEvents === 'none').length, 0);
+  view.unmount();
+});
+
 function mountSavedEvidence(queue: typeof import('../lib/reportQueue'), worker: ReturnType<typeof loadQueueRuntime>) {
   let session = 'reporter';
   let confirmation: { text: string; onPress?: () => void }[] = [];
@@ -991,6 +1110,7 @@ test('offline delivery lets the resident leave a queued report safely', () => {
     'react-native-reanimated': { __esModule: true, default: { View: 'AnimatedView' },
       useSharedValue: (value: unknown) => ({ value }), useAnimatedStyle: () => ({}) },
     '../../styles/screens/report.styles': { reportStyles: {}, reportColors: {} },
+    '../ui/StatusText': 'StatusText',
   }, false);
   const tree = modal.render({ syncStatus: 'syncing', offline: true, canRetry: true,
     onDone: () => { continued = true; } });
@@ -1085,6 +1205,7 @@ for (const reopened of [false, true]) {
           useAnimatedStyle: () => ({}),
         },
         '../../styles/screens/report.styles': { reportStyles: {}, reportColors: {} },
+        '../ui/StatusText': 'StatusText',
       }, false);
       const tree = modal.render({ syncStatus: 'delayed', canRetry: true, onRetry: () =>
         void worker.runtime.flushReportQueue('reporter', report.id) });

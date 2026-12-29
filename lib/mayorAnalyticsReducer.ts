@@ -2,6 +2,7 @@
 
 import type { BarangayOption } from './barangays';
 import type { ReportStatus } from './officialReports';
+import { isUuid } from './uuid.ts';
 
 export type MayorStatusFilter = ReportStatus | 'all';
 export type MayorBarangayFilter = string | 'all';
@@ -48,9 +49,6 @@ export type MayorReportActivityRow = {
   report_count: number | string | null;
 };
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 export const MAYOR_STATUSES: ReportStatus[] = [
   'unverified',
   'verified',
@@ -86,7 +84,7 @@ function normalizedBarangayId(value: string | null | undefined): string | null {
 
 /** Whether a route value can safely be used as a barangay identifier. */
 export function isValidMayorBarangayId(value: string | null | undefined): value is string {
-  return Boolean(value?.trim() && UUID_PATTERN.test(value.trim()));
+  return Boolean(value && isUuid(value.trim()));
 }
 
 /** Normalize a route status. Invalid values intentionally return All. */

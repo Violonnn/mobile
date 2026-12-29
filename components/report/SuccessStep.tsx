@@ -14,6 +14,7 @@ import Animated, {
 import { reportStyles as styles, reportColors } from '../../styles/screens/report.styles';
 import type { GpsPosition, ReadableAddress } from '../../lib/location';
 import type { SyncStatus } from '../../hooks/useReportFlow';
+import StatusText from '../ui/StatusText';
 
 type Props = {
   address: ReadableAddress | null;
@@ -100,9 +101,9 @@ export default function SuccessStep({
           </View>
         )}
 
-        <Text style={styles.successTitle}>
+        <StatusText style={styles.successTitle}>
           {statusTitle}
-        </Text>
+        </StatusText>
         <Text style={styles.successAddress}>{locationText}</Text>
         {statusMessage ? (
           <Text style={styles.deliveryStatusMessage}>{statusMessage}</Text>

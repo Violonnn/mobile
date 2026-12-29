@@ -19,6 +19,7 @@ import { isIncidentType, type IncidentType } from './incidentTypes';
 import { isProfilePhotoSchemaMissing } from './schemaCompatibility';
 import { resolveSignedMediaUrls } from './mediaUrlCache';
 import { notifyReportPublicationChanged } from './reportPublication';
+import { isUuid, randomUuid } from './uuid';
 import { deriveLifecycle, hasCurrentResponseAction, type LifecycleFacts, type LifecycleSummary, type ReviewOutcome } from './reportLifecycle';
 import { allowedIncidentActions, callReportFlowRpc, fetchIncidentCaseDetail, validateFlowText, type IncidentAction, type IncidentCaseDetail } from './incidentCases';
 
@@ -186,8 +187,6 @@ export type ReporterContactResult = {
 
 const REPORT_MEDIA_BUCKET = 'report-media';
 const NOTE_MAX_LENGTH = 500;
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const GENERIC_CONTACT_ERROR = 'Reporter contact is unavailable.';
 const GENERIC_TRANSITION_ERROR = 'Could not update report status.';
@@ -195,7 +194,7 @@ const GENERIC_TRANSITION_ERROR = 'Could not update report status.';
 /** Validate a route report id before querying. */
 export function isValidReportId(value: string | undefined | null): value is string {
   if (!value) return false;
-  return UUID_PATTERN.test(value.trim());
+  return isUuid(value.trim());
 }
 
 /** Trim and cap optional status notes at 500 characters. */
@@ -265,17 +264,6 @@ export type ReportPublicationDecision = {
   sensitivityReason?: string | null;
 };
 
-function createReportOperationId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-    const randomValue = Math.floor(Math.random() * 16);
-    const value = character === 'x' ? randomValue : (randomValue & 0x3) | 0x8;
-    return value.toString(16);
-  });
-}
-
 export async function reviewOfficialReport(input: {
   reportId: string; decision: ReviewDecision; reasonCode?: RejectReasonCode | null;
   note?: string | null; linkIncidentCaseId?: string | null; publication?: ReportPublicationDecision;
@@ -301,7 +289,7 @@ export async function reviewOfficialReport(input: {
 
   try {
     const { data, error } = await supabase.rpc('review_report_with_publication', {
-      p_operation_id: publication.operationId ?? createReportOperationId(),
+      p_operation_id: publication.operationId ?? randomUuid(),
       p_report_id: input.reportId.trim(),
       p_decision: input.decision,
       p_reason_code: input.reasonCode ?? null,
@@ -530,6 +518,22 @@ function emptyCounts(): OfficialStatusCounts {
   };
 }
 
+function readWorkflowPage(value: unknown): { ids: string[]; counts: OfficialStatusCounts } | null {
+  if (!value || typeof value !== 'object' || !('ids' in value) || !('counts' in value)) return null;
+  const { ids, counts } = value;
+  if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string' && isUuid(id)) || !counts || typeof counts !== 'object') {
+    return null;
+  }
+  const receivedCounts = counts as Record<string, unknown>;
+  const resultCounts = emptyCounts();
+  for (const key of Object.keys(resultCounts) as (keyof OfficialStatusCounts)[]) {
+    const count = receivedCounts[key];
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) return null;
+    resultCounts[key] = count;
+  }
+  return { ids, counts: resultCounts };
+}
+
 function countStatuses(rows: { status: ReportStatus }[]): OfficialStatusCounts {
   const counts = emptyCounts();
   for (const row of rows) {
@@ -615,12 +619,13 @@ export async function fetchOfficialReportQueue(
   const limit = Math.max(1, Math.min(options?.limit ?? 20, 50));
   const offset = Math.max(0, options?.offset ?? 0);
   const queue = options?.jurisdictionOnly ? 'jurisdiction_check' : options?.queue ?? 'all';
-  const queueIdsResult = kind !== 'Mayor' || queue !== 'all'
+  const usesWorkflow = kind !== 'Mayor' || queue !== 'all';
+  const queueIdsResult = usesWorkflow
     ? await supabase.rpc('list_official_workflow_report_ids', { p_queue: queue, p_limit: limit, p_offset: offset })
     : { data: null, error: null };
   if (queueIdsResult.error) return { reports: [], counts: emptyCounts(), error: queueIdsResult.error.message };
-  const workflowPage = queueIdsResult.data as { ids: string[]; counts: OfficialStatusCounts } | null;
-  if (queue !== 'all' && !Array.isArray(workflowPage?.ids)) {
+  const workflowPage = readWorkflowPage(queueIdsResult.data);
+  if (usesWorkflow && !workflowPage) {
     return { reports: [], counts: emptyCounts(), error: 'Could not load this report queue. Try again.' };
   }
   const queueIds = workflowPage?.ids ?? null;

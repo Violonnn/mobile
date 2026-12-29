@@ -54,7 +54,7 @@ def diagnose(log_tail):
 RECOVERY_SCREENS = {
     "resident-report-action": "resident report action",
     "Take a photo": "report evidence form",
-    "View photo": "captured photo preview action",
+    "View photo, attachment 1": "captured photo preview action",
     "Back to evidence": "report details form",
     "Loading barangays\u2026": "barangay list is loading",
     "resident-select-barangay": "barangay picker button",

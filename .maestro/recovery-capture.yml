@@ -26,7 +26,8 @@ name: Capture an unsent photo before interruption
 - tapOn:
     id: '.*:id/done_button'
 - extendedWaitUntil:
-    visible: View photo
+    visible:
+      id: report-attachment-preview-1
     timeout: 30000
 # Verify the online directory is ready before the next flow cuts connectivity.
 - scrollUntilVisible:

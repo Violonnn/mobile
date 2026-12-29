@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AccessibilityInfo,
+  Platform,
   View,
   Text,
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
+  type TextInputInstance,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { reportStyles as styles, reportColors } from '../../styles/screens/report.styles';
 import { useAccessibilityLayout } from '../../hooks/useAccessibilityLayout';
+import StatusText from '../ui/StatusText';
 import type { DetailsValidationField } from '../../hooks/useReportFlow';
 import type { ReadableAddress } from '../../lib/location';
 import type { BarangayOption } from '../../lib/barangays';
@@ -115,6 +119,28 @@ export default function DetailsStep({
   const { isLargeText } = useAccessibilityLayout();
   const [activeCharacterField, setActiveCharacterField] =
     useState<ResidentCharacterField | null>(null);
+  const firstTypeRef = useRef<React.ComponentRef<typeof TouchableOpacity>>(null);
+  const barangayRef = useRef<React.ComponentRef<typeof TouchableOpacity>>(null);
+  const otherTypeRef = useRef<TextInputInstance>(null);
+  const titleRef = useRef<TextInputInstance>(null);
+  const descriptionRef = useRef<TextInputInstance>(null);
+
+  useEffect(() => {
+    if (!residentLayout || !validationField) return;
+    const input = {
+      incidentTypeOther: otherTypeRef.current,
+      title: titleRef.current,
+      description: descriptionRef.current,
+    };
+    if (validationField === 'incidentType' || validationField === 'barangay') {
+      const control = (validationField === 'incidentType' ? firstTypeRef : barangayRef).current;
+      if (!control) return;
+      if (Platform.OS === 'web') control.focus();
+      else AccessibilityInfo.sendAccessibilityEvent(control, 'focus');
+    } else {
+      input[validationField]?.focus();
+    }
+  }, [residentLayout, validationField]);
 
   const showCharacterCount = (field: ResidentCharacterField) => {
     setActiveCharacterField(field);
@@ -157,10 +183,11 @@ export default function DetailsStep({
             isLargeText && styles.residentIncidentTypeGridLargeText,
           ]}
         >
-          {INCIDENT_TYPE_OPTIONS.map((option) => {
+          {INCIDENT_TYPE_OPTIONS.map((option, index) => {
             const selected = incidentType === option.value;
             return (
               <TouchableOpacity
+                ref={index === 0 ? firstTypeRef : undefined}
                 key={option.value}
                 style={[
                   styles.residentIncidentTypeOption,
@@ -196,6 +223,9 @@ export default function DetailsStep({
           <>
             <Text style={styles.residentFieldLabel}>Specify incident type</Text>
             <TextInput
+              ref={otherTypeRef}
+              accessibilityLabel="Specify incident type"
+              aria-invalid={validationField === 'incidentTypeOther'}
               style={[
                 styles.residentInput,
                 validationField === 'incidentTypeOther' && styles.residentInputError,
@@ -219,6 +249,9 @@ export default function DetailsStep({
 
         <Text style={styles.residentFieldLabel}>Short title</Text>
         <TextInput
+          ref={titleRef}
+          accessibilityLabel="Short title"
+          aria-invalid={validationField === 'title'}
           style={[
             styles.residentInput,
             validationField === 'title' && styles.residentInputError,
@@ -240,6 +273,9 @@ export default function DetailsStep({
 
         <Text style={styles.residentFieldLabel}>Description</Text>
         <TextInput
+          ref={descriptionRef}
+          accessibilityLabel="Description"
+          aria-invalid={validationField === 'description'}
           style={[
             styles.residentInput,
             styles.residentTextArea,
@@ -259,6 +295,7 @@ export default function DetailsStep({
           Nearby landmark <Text style={styles.residentOptionalText}>· optional</Text>
         </Text>
         <TextInput
+          accessibilityLabel="Nearby landmark, optional"
           style={styles.residentInput}
           value={locationNote}
           onChangeText={onChangeLocationNote}
@@ -288,7 +325,7 @@ export default function DetailsStep({
                 : barangaysError ?? 'A response area could not be confirmed.'}
             </Text>
             {!barangaysLoading ? (
-              <TouchableOpacity onPress={onRetryBarangays} accessibilityRole="button">
+              <TouchableOpacity ref={barangayRef} onPress={onRetryBarangays} accessibilityRole="button">
                 <Text style={styles.residentRetryText}>Retry</Text>
               </TouchableOpacity>
             ) : null}
@@ -303,6 +340,7 @@ export default function DetailsStep({
             </Text>
             {onOpenBarangayPicker ? (
               <TouchableOpacity
+                ref={barangayRef}
                 testID="resident-select-barangay"
                 onPress={onOpenBarangayPicker}
                 disabled={submitting || barangays.length === 0}
@@ -318,7 +356,7 @@ export default function DetailsStep({
           </View>
         ) : null}
 
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        {error ? <StatusText style={styles.errorText}>{error}</StatusText> : null}
 
         <TouchableOpacity
           style={[
@@ -519,7 +557,7 @@ export default function DetailsStep({
         not available to the Mayor&apos;s read-only incident view.
       </Text>
 
-      {error ? <Text style={[styles.errorText, { marginTop: 8 }]}>{error}</Text> : null}
+      {error ? <StatusText style={[styles.errorText, { marginTop: 8 }]}>{error}</StatusText> : null}
 
       <View style={styles.footerRow}>
         <TouchableOpacity

@@ -4,12 +4,15 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import * as VideoThumbnails from 'expo-video-thumbnails';
 import { supabase } from './supabase';
 import { promptOpenSettings } from './permissions';
+import { randomUuid } from './uuid';
 import {
   buildReportDerivativeStoragePath,
   buildReportOriginalStoragePath,
   MAX_MEDIA_DISPLAY_IMAGE_BYTES,
   MAX_MEDIA_THUMBNAIL_BYTES,
   MAX_MEDIA_VIDEO_BYTES,
+  MAX_PHOTOS,
+  MAX_VIDEO_SECONDS,
 } from './mediaPolicy';
 
 export type CapturedMedia = {
@@ -34,8 +37,6 @@ export type CapturedMedia = {
 };
 
 const REPORT_BUCKET = 'report-media';
-const MAX_PHOTOS = 3;
-const MAX_VIDEO_SECONDS = 30;
 const MAX_VIDEO_BYTES = MAX_MEDIA_VIDEO_BYTES;
 const MAX_DISPLAY_IMAGE_BYTES = MAX_MEDIA_DISPLAY_IMAGE_BYTES;
 const MAX_THUMBNAIL_BYTES = MAX_MEDIA_THUMBNAIL_BYTES;
@@ -44,17 +45,6 @@ const THUMBNAIL_LONG_EDGE = 480;
 const MEDIA_UPLOAD_ATTEMPTS = 2;
 const MEDIA_RETRY_DELAY_MS = 700;
 const REPORT_MEDIA_DRAFT_DIRECTORY = 'report-media-drafts';
-
-function randomUuid(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-}
 
 function extensionForMime(mime: string, fallback: string): string {
   if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';

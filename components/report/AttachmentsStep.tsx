@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, Image, ScrollView } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { AccessibilityInfo, Platform, View, Text, TouchableOpacity, Image, ScrollView } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { reportStyles as styles, reportColors } from '../../styles/screens/report.styles';
 import MediaPreview from './MediaPreview';
+import StatusText from '../ui/StatusText';
 import type { CapturedMedia } from '../../lib/reportMedia';
 
 type Props = {
@@ -37,6 +38,23 @@ export default function AttachmentsStep({
   residentLayout = false,
 }: Props) {
   const [preview, setPreview] = useState<CapturedMedia | null>(null);
+  const addPhotoRef = useRef<React.ComponentRef<typeof TouchableOpacity>>(null);
+  const addVideoRef = useRef<React.ComponentRef<typeof TouchableOpacity>>(null);
+  const removedMedia = useRef<CapturedMedia | null>(null);
+
+  useEffect(() => {
+    if (!removedMedia.current || media.some(item => item.id === removedMedia.current?.id)) return;
+    const control = (removedMedia.current.type === 'photo' ? addPhotoRef : addVideoRef).current;
+    removedMedia.current = null;
+    if (!control) return;
+    if (Platform.OS === 'web') control.focus();
+    else AccessibilityInfo.sendAccessibilityEvent(control, 'focus');
+  }, [media]);
+
+  const remove = (item: CapturedMedia) => {
+    removedMedia.current = item;
+    onRemove(item.id);
+  };
 
   const photosFull = usedPhotoSlots >= maxPhotos;
   const videoFull = usedVideoSeconds >= maxVideoSeconds;
@@ -51,6 +69,7 @@ export default function AttachmentsStep({
         </Text>
 
         <TouchableOpacity
+          ref={addPhotoRef}
           style={[styles.residentPhotoAction, photosFull && styles.mediaButtonDisabled]}
           onPress={onAddPhoto}
           disabled={photosFull}
@@ -64,6 +83,7 @@ export default function AttachmentsStep({
         </TouchableOpacity>
 
         <TouchableOpacity
+          ref={addVideoRef}
           style={[styles.residentVideoAction, videoFull && styles.mediaButtonDisabled]}
           onPress={onAddVideo}
           disabled={videoFull}
@@ -87,38 +107,32 @@ export default function AttachmentsStep({
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.residentEvidenceRow}
           >
-            {media.map((item) => (
-              <TouchableOpacity
-                key={item.id}
-                style={styles.residentEvidenceCard}
-                onPress={() => setPreview(item)}
-                activeOpacity={0.9}
-                accessibilityRole="button"
-                accessibilityLabel={item.type === 'photo' ? 'View photo' : 'Play video'}
-              >
-                {item.type === 'photo' ? (
-                  <Image source={{ uri: item.localUri }} style={styles.residentEvidenceImage} />
-                ) : (
-                  <View style={styles.residentEvidenceVideo}>
-                    <Ionicons name="play-circle" size={46} color={reportColors.white} />
-                    <Text style={styles.residentVideoDuration}>
-                      {(item.durationSeconds ?? 0).toFixed(0)}s
-                    </Text>
-                  </View>
-                )}
+            {media.map((item, index) => (
+              <View key={item.id} style={styles.residentEvidenceCard}>
+                <TouchableOpacity testID={`report-attachment-preview-${index + 1}`} style={{ flex: 1 }}
+                  onPress={() => setPreview(item)} activeOpacity={0.9}
+                  accessibilityRole="button" accessibilityLabel={`${item.type === 'photo' ? 'View photo' : 'Play video'}, attachment ${index + 1}`}>
+                  {item.type === 'photo' ? (
+                    <Image source={{ uri: item.localUri }} style={styles.residentEvidenceImage} />
+                  ) : (
+                    <View style={styles.residentEvidenceVideo}>
+                      <Ionicons name="play-circle" size={46} color={reportColors.white} />
+                      <Text style={styles.residentVideoDuration}>
+                        {(item.durationSeconds ?? 0).toFixed(0)}s
+                      </Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.residentRemoveEvidence}
-                  onPress={(event) => {
-                    event.stopPropagation();
-                    onRemove(item.id);
-                  }}
+                  onPress={() => remove(item)}
                   hitSlop={5}
                   accessibilityRole="button"
-                  accessibilityLabel="Remove attachment"
+                  accessibilityLabel={`Remove ${item.type}, attachment ${index + 1}`}
                 >
                   <Ionicons name="close" size={18} color={reportColors.primary} />
                 </TouchableOpacity>
-              </TouchableOpacity>
+              </View>
             ))}
           </ScrollView>
         ) : (
@@ -128,7 +142,7 @@ export default function AttachmentsStep({
           </View>
         )}
 
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        {error ? <StatusText style={styles.errorText}>{error}</StatusText> : null}
 
         <TouchableOpacity
           style={[
@@ -173,6 +187,7 @@ export default function AttachmentsStep({
       <View style={styles.mediaActions}>
         <TouchableOpacity
           style={[styles.mediaButton, photosFull && styles.mediaButtonDisabled]}
+          ref={addPhotoRef}
           onPress={onAddPhoto}
           disabled={photosFull}
           accessibilityRole="button"
@@ -183,6 +198,7 @@ export default function AttachmentsStep({
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.mediaButton, videoFull && styles.mediaButtonDisabled]}
+          ref={addVideoRef}
           onPress={onAddVideo}
           disabled={videoFull}
           accessibilityRole="button"
@@ -195,14 +211,14 @@ export default function AttachmentsStep({
 
       {media.length > 0 ? (
         <View style={styles.mediaList}>
-          {media.map((item) => (
+          {media.map((item, index) => (
             <View key={item.id} style={styles.mediaChip}>
               <TouchableOpacity
                 style={styles.chipPreview}
                 onPress={() => setPreview(item)}
                 accessibilityRole="button"
                 accessibilityLabel={
-                  item.type === 'photo' ? 'View photo' : 'Play video'
+                  `${item.type === 'photo' ? 'View photo' : 'Play video'}, attachment ${index + 1}`
                 }
               >
                 {item.type === 'photo' ? (
@@ -219,10 +235,10 @@ export default function AttachmentsStep({
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => onRemove(item.id)}
+                onPress={() => remove(item)}
                 hitSlop={6}
                 accessibilityRole="button"
-                accessibilityLabel="Remove attachment"
+                accessibilityLabel={`Remove ${item.type}, attachment ${index + 1}`}
               >
                 <Ionicons name="trash-outline" size={18} color={reportColors.accent} />
               </TouchableOpacity>
@@ -231,7 +247,7 @@ export default function AttachmentsStep({
         </View>
       ) : null}
 
-      {error ? <Text style={styles.errorText}>{error}</Text> : null}
+      {error ? <StatusText style={styles.errorText}>{error}</StatusText> : null}
 
       <View style={styles.footerRow}>
         {onBack ? (
