@@ -43,7 +43,7 @@ flow recovery-reconnect
     trap - EXIT
     if (( result != 0 )); then
       echo 'Android upload fixture event counts:'
-      grep -Ex 'upload|interrupted|unexpected-upload|create|delivered|create-status [1-5][0-9]{2}' "$fixture/events" |
+      grep -Ex 'upload|interrupted|client-cancelled|hold-timeout|unexpected-upload|create|delivered|create-status [1-5][0-9]{2}' "$fixture/events" |
         sort | uniq -c || true
     fi
     device reverse tcp:54321 tcp:54321 || result=1
@@ -77,14 +77,14 @@ flow recovery-reconnect
     fi
   }
   wait_for_event() {
-    local event=$1
+    local events=$1
     local seconds=$2
     local attempt
     for (( attempt=0; attempt<seconds; attempt++ )); do
-      if grep -Fxq -- "$event" "$fixture/events"; then return 0; fi
+      if grep -Exq -- "$events" "$fixture/events"; then return 0; fi
       sleep 1
     done
-    echo "Timed out waiting for Android fixture event $event." >&2
+    echo "Timed out waiting for Android fixture event $events." >&2
     return 1
   }
 
@@ -93,10 +93,10 @@ flow recovery-reconnect
   require_event_count upload 1
   require_event_count create 0
 
-  # B is signed in. Finish the held request before B's cold start.
+  # B is signed in. Reject the held request unless the client closed it on logout.
   touch "$fixture/reject"
-  wait_for_event interrupted 5
-  require_event_count interrupted 1
+  wait_for_event 'interrupted|client-cancelled' 5
+  require_event_count hold-timeout 0
   flow recovery-upload-isolation 160
   require_event_count upload 1
   require_event_count unexpected-upload 0

@@ -17,7 +17,11 @@ const reject = join(directory, 'reject');
 const release = join(directory, 'release');
 let photoDirectory: string | undefined;
 
-function record(event: 'upload' | 'interrupted' | 'unexpected-upload' | 'create' | 'delivered' | `create-status ${number}`) {
+type FixtureEvent =
+  | 'upload' | 'interrupted' | 'client-cancelled' | 'hold-timeout' | 'unexpected-upload'
+  | 'create' | 'delivered' | `create-status ${number}`;
+
+function record(event: FixtureEvent) {
   appendFileSync(journal, event + '\n', { mode: 0o600 });
 }
 
@@ -57,13 +61,20 @@ const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, 
         outgoing.once('finish', () => record('interrupted'));
         unavailable(outgoing);
       }, 100);
-      const deadline = setTimeout(() => unavailable(outgoing), 100_000);
+      // The runner caps the entire account-switch stage at 200 seconds.
+      const deadline = setTimeout(() => {
+        record('hold-timeout');
+        unavailable(outgoing);
+      }, 210_000);
       const clearHold = () => {
         clearInterval(interval);
         clearTimeout(deadline);
       };
       outgoing.once('finish', clearHold);
-      outgoing.once('close', clearHold);
+      outgoing.once('close', () => {
+        clearHold();
+        if (!outgoing.writableFinished) record('client-cancelled');
+      });
       return;
     }
   }
